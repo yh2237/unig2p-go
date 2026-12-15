@@ -383,6 +383,90 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRejectsMismatchedSpec(t *testing.T) {
+	base := map[string]any{
+		"format": unig2p.ModelFormatV1,
+		"spec": map[string]any{
+			"version": "test",
+			"encoder": map[string]any{
+				"vocab_size":     288,
+				"byte_offset":    32,
+				"bytes_per_char": 4,
+				"max_len":        192,
+				"special": map[string]int{
+					"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3,
+					"<ovr_start>": 4, "<ovr_sep>": 5, "<ovr_end>": 6,
+				},
+				"langs":   map[string]int{"ja": 16},
+				"formats": map[string]int{"ipa": 27},
+			},
+			"decoder": map[string]any{
+				"vocab_size":           512,
+				"byte_fallback_offset": 256,
+				"max_len":              256,
+				"special":              map[string]int{"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3},
+				"id_to_token":          []string{"<pad>", "<bos>", "<eos>", "<unk>", "a"},
+			},
+		},
+		"meta": map[string]any{
+			"arch": "nar_ctc",
+			"nar_config": map[string]any{
+				"enc_vocab": 288, "dec_vocab": 512, "max_len": 192,
+				"d_model": 320, "n_heads": 4, "n_layers": 6,
+				"n_experts": 8, "d_expert": 512, "d_shared": 256,
+				"upsample": 4, "d_refiner": 192, "n_refiner": 2,
+				"dropout": 0.08, "moe_every": 2,
+			},
+		},
+	}
+	write := func(t *testing.T, mutate func(map[string]any)) string {
+		t.Helper()
+		data, err := json.Marshal(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root map[string]any
+		if err := json.Unmarshal(data, &root); err != nil {
+			t.Fatal(err)
+		}
+		if mutate != nil {
+			mutate(root)
+		}
+		data, err = json.Marshal(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "model.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	if _, err := unig2p.LoadConfig(write(t, nil)); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"max_len": func(root map[string]any) {
+			root["spec"].(map[string]any)["encoder"].(map[string]any)["max_len"] = 128
+		},
+		"enc_vocab": func(root map[string]any) {
+			root["spec"].(map[string]any)["encoder"].(map[string]any)["vocab_size"] = 300
+		},
+		"dec_vocab": func(root map[string]any) {
+			root["spec"].(map[string]any)["decoder"].(map[string]any)["vocab_size"] = 600
+		},
+		"language_id": func(root map[string]any) {
+			root["spec"].(map[string]any)["encoder"].(map[string]any)["langs"].(map[string]any)["ja"] = 288
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := unig2p.LoadConfig(write(t, mutate)); err == nil {
+				t.Fatalf("invalid %s config accepted", name)
+			}
+		})
+	}
+}
+
 func TestOptionalModelConfig(t *testing.T) {
 	path := filepath.Join("out", "model-v0.1.0", "model.json")
 	if _, err := os.Stat(path); os.IsNotExist(err) {

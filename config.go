@@ -225,7 +225,41 @@ func (c *ModelConfig) validate() error {
 		if err != nil {
 			return fmt.Errorf("decoder: %w", err)
 		}
+		if id >= dec.VocabSize {
+			return fmt.Errorf("decoder special token %q id %d is outside vocab size %d", s.name, id, dec.VocabSize)
+		}
 		*s.dst = id
+	}
+	for _, group := range []struct {
+		name string
+		ids  map[string]int
+	}{
+		{"encoder special", enc.Special},
+		{"encoder langs", enc.Langs},
+		{"encoder formats", enc.Formats},
+	} {
+		for name, id := range group.ids {
+			if id < 0 || id >= enc.VocabSize {
+				return fmt.Errorf("%s %q id %d is outside vocab size %d", group.name, name, id, enc.VocabSize)
+			}
+		}
+	}
+	if enc.ByteOffset+256 > enc.VocabSize {
+		return fmt.Errorf("encoder byte vocabulary exceeds vocab_size %d", enc.VocabSize)
+	}
+	if dec.ByteFallbackOffset+256 > dec.VocabSize {
+		return fmt.Errorf("decoder byte fallback vocabulary exceeds vocab_size %d", dec.VocabSize)
+	}
+
+	nar := c.Meta.NarConfig
+	if enc.MaxLen != nar.MaxLen {
+		return fmt.Errorf("encoder max_len %d does not match nar_config.max_len %d", enc.MaxLen, nar.MaxLen)
+	}
+	if enc.VocabSize != nar.EncVocab {
+		return fmt.Errorf("encoder vocab_size %d does not match nar_config.enc_vocab %d", enc.VocabSize, nar.EncVocab)
+	}
+	if dec.VocabSize != nar.DecVocab {
+		return fmt.Errorf("decoder vocab_size %d does not match nar_config.dec_vocab %d", dec.VocabSize, nar.DecVocab)
 	}
 	return nil
 }
