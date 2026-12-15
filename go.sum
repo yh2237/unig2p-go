@@ -1,0 +1,4 @@
+github.com/yh2237/gograd v1.9.1-0.20261207082649-a9097b1d72a9 h1:qR03cNarZp1GP1+9D7eC6F1dvg89+GWBjXakv1NIJUc=
+github.com/yh2237/gograd v1.9.1-0.20261207082649-a9097b1d72a9/go.mod h1:A1pI4+4getS6AUxp8CGs8R/KiylolTBoMKfmcCir/uo=
+golang.org/x/text v0.39.0 h1:UbZz4pLOvn600D6Oh6GGEI6VAmndrEBLv8/6BEXzyus=
+golang.org/x/text v0.39.0/go.mod h1:3UwRclnC2g0TU9x8PZiyfOajCd1zaUNHF9cvqcQZ+ZM=
