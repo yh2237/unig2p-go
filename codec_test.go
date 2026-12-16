@@ -298,8 +298,18 @@ func TestDecodeIDs(t *testing.T) {
 		byteID(0xE3), byteID(0x81),
 		2,
 	}
-	if got, want := cfg.DecodeIDs(ids), "A\uFFFD\uFFFD\uFFFD"; got != want {
+	if got, want := cfg.DecodeIDs(ids), "A"; got != want {
 		t.Fatalf("DecodeIDs invalid bytes = %q, want %q", got, want)
+	}
+	// Valid UTF-8 encoding of U+FFFD is preserved, while stray invalid bytes vanish.
+	ids = []int{
+		4,
+		byteID(0xEF), byteID(0xBF), byteID(0xBD),
+		byteID(0xC3),
+		2,
+	}
+	if got, want := cfg.DecodeIDs(ids), "A\uFFFD"; got != want {
+		t.Fatalf("DecodeIDs valid replacement char = %q, want %q", got, want)
 	}
 
 	ids = []int{

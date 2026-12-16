@@ -2,6 +2,7 @@ package unig2p
 
 import (
 	"math"
+	"sync"
 
 	"github.com/yh2237/gograd/tensor"
 )
@@ -9,23 +10,75 @@ import (
 const layerNormEps float32 = 1e-5
 
 type linear struct {
-	w, b []float32 // w is [out, in]; b is [out] or nil
-	in   int
-	out  int
+	packed *tensor.PackedB
+	b      []float32
+	in     int
+	out    int
 }
 
-func (l *linear) forward(x []float32, rows, workers int) []float32 {
-	y := make([]float32, rows*l.out)
-	tensor.SGEMMOpWorkers(y, x, l.w, rows, l.out, l.in, false, true, workers)
-	if l.b != nil {
-		for r := 0; r < rows; r++ {
-			row := y[r*l.out : (r+1)*l.out]
-			for j := range row {
-				row[j] += l.b[j]
-			}
+type lazyLinear struct {
+	once   sync.Once
+	w      []float32
+	packed *tensor.PackedB
+	b      []float32
+	in     int
+	out    int
+}
+
+func effectiveWorkers(rows, out, in, workers int) int {
+	if workers <= 1 {
+		return 1
+	}
+	ops := rows * out * in
+	if ops < 262144 || rows <= 4 {
+		return 1
+	}
+	return workers
+}
+
+func addBias(y, b []float32, rows, out int) {
+	if b == nil {
+		return
+	}
+	for r := 0; r < rows; r++ {
+		row := y[r*out : (r+1)*out]
+		for j, bv := range b {
+			row[j] += bv
 		}
 	}
-	return y
+}
+
+func (l *linear) forwardInto(dst, x []float32, rows, workers int) []float32 {
+	n := rows * l.out
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
+	}
+	tensor.SGEMMPacked(dst, x, l.packed, rows, effectiveWorkers(rows, l.out, l.in, workers))
+	addBias(dst, l.b, rows, l.out)
+	return dst
+}
+
+func (l *lazyLinear) ensurePacked() *tensor.PackedB {
+	l.once.Do(func() {
+		l.packed = tensor.PackB(l.w, l.out, l.in, true)
+		l.w = nil
+	})
+	return l.packed
+}
+
+func (l *lazyLinear) forwardInto(dst, x []float32, rows, workers int) []float32 {
+	n := rows * l.out
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
+	}
+	packed := l.ensurePacked()
+	tensor.SGEMMPacked(dst, x, packed, rows, effectiveWorkers(rows, l.out, l.in, workers))
+	addBias(dst, l.b, rows, l.out)
+	return dst
 }
 
 type normWeights struct {
@@ -33,35 +86,73 @@ type normWeights struct {
 }
 
 type dwConv struct {
-	w, b     []float32 // w is [channels, kernel]
+	wT       []float32 // [kernel, channels]
+	b        []float32
 	channels int
 	kernel   int
 }
 
-func (c *dwConv) forward(x []float32, seq int) []float32 {
-	out := make([]float32, seq*c.channels)
-	pad := c.kernel / 2
-	for t := 0; t < seq; t++ {
-		outRow := out[t*c.channels : (t+1)*c.channels]
-		for ch := 0; ch < c.channels; ch++ {
-			sum := c.b[ch]
-			wk := c.w[ch*c.kernel : (ch+1)*c.kernel]
-			for j := 0; j < c.kernel; j++ {
-				tt := t + j - pad
-				if tt >= 0 && tt < seq {
-					sum += x[tt*c.channels+ch] * wk[j]
-				}
-			}
-			outRow[ch] = sum
+func makeDWConv(w, b []float32, channels, kernel int) dwConv {
+	wT := make([]float32, kernel*channels)
+	for ch := 0; ch < channels; ch++ {
+		for k := 0; k < kernel; k++ {
+			wT[k*channels+ch] = w[ch*kernel+k]
 		}
 	}
-	return out
+	return dwConv{wT: wT, b: b, channels: channels, kernel: kernel}
 }
 
-func layerNorm(x []float32, rows, dim int, n normWeights) []float32 {
-	out := make([]float32, len(x))
+func (c *dwConv) forwardInto(dst, x []float32, seq int) []float32 {
+	ch := c.channels
+	n := seq * ch
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
+	}
+	pad := c.kernel / 2
+	b := c.b
+	wT := c.wT
+
+	for t := 0; t < seq; t++ {
+		outRow := dst[t*ch : (t+1)*ch]
+		copy(outRow, b)
+		if t >= pad && t < seq-pad {
+			for k := 0; k < c.kernel; k++ {
+				xr := x[(t+k-pad)*ch : (t+k-pad+1)*ch]
+				wk := wT[k*ch : (k+1)*ch]
+				for i := 0; i < ch; i++ {
+					outRow[i] += xr[i] * wk[i]
+				}
+			}
+			continue
+		}
+		for k := 0; k < c.kernel; k++ {
+			tt := t + k - pad
+			if tt < 0 || tt >= seq {
+				continue
+			}
+			xr := x[tt*ch : (tt+1)*ch]
+			wk := wT[k*ch : (k+1)*ch]
+			for i := 0; i < ch; i++ {
+				outRow[i] += xr[i] * wk[i]
+			}
+		}
+	}
+	return dst
+}
+
+func layerNormInto(dst, x []float32, rows, dim int, nw normWeights) []float32 {
+	n := rows * dim
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
+	}
 	invDim := float32(1) / float32(dim)
 	eps := layerNormEps
+	w := nw.w
+	b := nw.b
 	for r := 0; r < rows; r++ {
 		row := x[r*dim : (r+1)*dim]
 		var sum float32
@@ -75,21 +166,53 @@ func layerNorm(x []float32, rows, dim int, n normWeights) []float32 {
 			sq += d * d
 		}
 		inv := float32(1 / math.Sqrt(float64(sq*invDim+eps)))
-		dst := out[r*dim : (r+1)*dim]
+		outRow := dst[r*dim : (r+1)*dim]
 		for i, v := range row {
-			dst[i] = (v-mean)*inv*n.w[i] + n.b[i]
+			outRow[i] = (v-mean)*inv*w[i] + b[i]
 		}
 	}
-	return out
+	return dst
+}
+
+func fastExpf(x float32) float32 {
+	const (
+		invLn2 = float32(1.4426950408889634)
+		ln2Hi  = float32(0.693359375)
+		ln2Lo  = float32(-2.12194440e-4)
+	)
+	if x > 88.3762626647949 {
+		return float32(math.Inf(1))
+	}
+	if x < -88.3762626647949 {
+		return 0
+	}
+	z := x * invLn2
+	var ki int32
+	if z >= 0 {
+		ki = int32(z + 0.5)
+	} else {
+		ki = int32(z - 0.5)
+	}
+	fx := float32(ki)
+	r := x - fx*ln2Hi - fx*ln2Lo
+	p := float32(1.9875691500e-4)
+	p = p*r + 1.3981999507e-3
+	p = p*r + 8.3334519073e-3
+	p = p*r + 4.1665795894e-2
+	p = p*r + 1.6666665459e-1
+	p = p*r + 5.0000001201e-1
+	p = p*r*r + r + 1.0
+	bits := uint32(ki+127) << 23
+	return p * math.Float32frombits(bits)
 }
 
 func silu(v float32) float32 {
-	return v / (1 + float32(math.Exp(float64(-v))))
+	return v / (1 + fastExpf(-v))
 }
 
 func siluInPlace(x []float32) {
 	for i, v := range x {
-		x[i] = silu(v)
+		x[i] = v / (1 + fastExpf(-v))
 	}
 }
 
@@ -105,7 +228,7 @@ func softmaxInPlace(x []float32) {
 	}
 	var sum float32
 	for i, v := range x {
-		e := float32(math.Exp(float64(v - mx)))
+		e := fastExpf(v - mx)
 		x[i] = e
 		sum += e
 	}
@@ -115,11 +238,43 @@ func softmaxInPlace(x []float32) {
 	}
 }
 
-// argmaxFirst returns the lowest index holding the maximum value.
+func dot4(a, b []float32) float32 {
+	var s0, s1, s2, s3 float32
+	n := len(a)
+	i := 0
+	for ; i+3 < n; i += 4 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+func axpy4(dst, src []float32, a float32) {
+	n := len(dst)
+	i := 0
+	for ; i+3 < n; i += 4 {
+		dst[i] += a * src[i]
+		dst[i+1] += a * src[i+1]
+		dst[i+2] += a * src[i+2]
+		dst[i+3] += a * src[i+3]
+	}
+	for ; i < n; i++ {
+		dst[i] += a * src[i]
+	}
+}
+
 func argmaxFirst(x []float32) int {
 	best := 0
+	bestVal := x[0]
 	for i := 1; i < len(x); i++ {
-		if x[i] > x[best] {
+		if x[i] > bestVal {
+			bestVal = x[i]
 			best = i
 		}
 	}
@@ -141,4 +296,56 @@ func positionalEncoding(maxLen, dim int) []float32 {
 		}
 	}
 	return pe
+}
+
+type inferScratch struct {
+	e           []float32
+	x           []float32
+	y           []float32
+	qkv         []float32
+	attOut      []float32
+	score       []float32
+	c1          []float32
+	c2          []float32
+	proj        []float32
+	ffnH        []float32
+	ffnOut      []float32
+	routerOut   []float32
+	sharedH     []float32
+	sharedOut   []float32
+	xe          []float32
+	he          []float32
+	ye          []float32
+	topIdx      []int
+	topW        []float32
+	groups      [][]int
+	u           []float32
+	refY        []float32
+	refC        []float32
+	refP        []float32
+	refH        []float32
+	logits      []float32
+	interX      []float32
+	interU      []float32
+	interLogits []float32
+	interProbs  []float32
+	interCond   []float32
+}
+
+var scratchPool = sync.Pool{
+	New: func() any { return &inferScratch{} },
+}
+
+func ensureF32(s []float32, n int) []float32 {
+	if cap(s) < n {
+		return make([]float32, n)
+	}
+	return s[:n]
+}
+
+func ensureInt(s []int, n int) []int {
+	if cap(s) < n {
+		return make([]int, n)
+	}
+	return s[:n]
 }

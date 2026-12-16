@@ -9,7 +9,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/yh2237/gograd/autograd"
+	"github.com/yh2237/gograd/tensor"
 )
 
 // Option configures Load.
@@ -47,11 +47,11 @@ type denseFFN struct {
 }
 
 type moeFFN struct {
-	routerW []float32 // [n_experts, d_model], no bias
-	sFC1    linear
-	sFC2    linear
-	eFC1    []linear
-	eFC2    []linear
+	router linear
+	sFC1   linear
+	sFC2   linear
+	eFC1   []*lazyLinear
+	eFC2   []*lazyLinear
 }
 
 type encoderLayer struct {
@@ -92,12 +92,17 @@ type Model struct {
 	outNorm      normWeights
 	ctcHead      linear
 
+	interNorm     normWeights
+	interUpsample linear
+	interHead     linear
+	condProj      linear
+
 	mu     sync.RWMutex
 	closed bool
 }
 
 type weightLoader struct {
-	sf   *autograd.SafeTensorFile
+	sf   *safeTensorsFile
 	used map[string]bool
 }
 
@@ -105,7 +110,7 @@ func (ld *weightLoader) read(name string, want ...int) ([]float32, error) {
 	if ld.used[name] {
 		return nil, fmt.Errorf("unig2p: tensor %s read twice", name)
 	}
-	values, shape, err := ld.sf.ReadF32(name)
+	values, shape, err := ld.sf.readFloat(name)
 	if err != nil {
 		return nil, fmt.Errorf("unig2p: load %s: %w", name, err)
 	}
@@ -116,17 +121,94 @@ func (ld *weightLoader) read(name string, want ...int) ([]float32, error) {
 	return values, nil
 }
 
+// readWeight reads a linear/matrix weight. Compact models may store a 2D
+// weight as per-output-channel symmetric int8 values plus a float32 scale
+// tensor named "<weight>.scale"; it is dequantized into float32 on load.
+func (ld *weightLoader) readWeight(name string, want ...int) ([]float32, error) {
+	if ld.used[name] {
+		return nil, fmt.Errorf("unig2p: tensor %s read twice", name)
+	}
+	h, ok := ld.sf.entries[name]
+	if !ok {
+		return nil, fmt.Errorf("unig2p: load %s: missing tensor %s", name, name)
+	}
+	if !slices.Equal(h.Shape, want) {
+		return nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, h.Shape, want)
+	}
+	if h.DType != "I8" {
+		values, shape, err := ld.sf.readFloat(name)
+		if err != nil {
+			return nil, fmt.Errorf("unig2p: load %s: %w", name, err)
+		}
+		if !slices.Equal(shape, want) {
+			return nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, shape, want)
+		}
+		ld.used[name] = true
+		return values, nil
+	}
+	if len(want) != 2 {
+		return nil, fmt.Errorf("unig2p: quantized tensor %s must be 2D, got shape %v", name, want)
+	}
+	out, in := want[0], want[1]
+	scaleName := name + ".scale"
+	if ld.used[scaleName] {
+		return nil, fmt.Errorf("unig2p: tensor %s read twice", scaleName)
+	}
+	q, qshape, err := ld.sf.readInt8(name)
+	if err != nil {
+		return nil, fmt.Errorf("unig2p: load %s: %w", name, err)
+	}
+	if !slices.Equal(qshape, want) {
+		return nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, qshape, want)
+	}
+	scales, sshape, err := ld.sf.readFloat(scaleName)
+	if err != nil {
+		return nil, fmt.Errorf("unig2p: load %s: %w", scaleName, err)
+	}
+	if !slices.Equal(sshape, []int{out}) {
+		return nil, fmt.Errorf("unig2p: tensor %s has shape %v, want [%d]", scaleName, sshape, out)
+	}
+	values := make([]float32, len(q))
+	for row := 0; row < out; row++ {
+		scale := scales[row]
+		base := row * in
+		for col := 0; col < in; col++ {
+			values[base+col] = float32(q[base+col]) * scale
+		}
+	}
+	ld.used[name] = true
+	ld.used[scaleName] = true
+	return values, nil
+}
+
 func readLinear(ld *weightLoader, prefix string, in, out int, bias bool) (linear, error) {
 	l := linear{in: in, out: out}
-	w, err := ld.read(prefix+".weight", out, in)
+	w, err := ld.readWeight(prefix+".weight", out, in)
 	if err != nil {
 		return linear{}, err
+	}
+	l.packed = tensor.PackB(w, out, in, true)
+	if bias {
+		b, err := ld.read(prefix+".bias", out)
+		if err != nil {
+			return linear{}, err
+		}
+		l.b = b
+	}
+	return l, nil
+}
+
+func readLazyLinear(ld *weightLoader, prefix string, in, out int, bias bool) (*lazyLinear, error) {
+	l := &lazyLinear{in: in, out: out}
+	w, err := ld.readWeight(prefix+".weight", out, in)
+	if err != nil {
+		return nil, err
 	}
 	l.w = w
 	if bias {
 		b, err := ld.read(prefix+".bias", out)
 		if err != nil {
-			return linear{}, err
+			return nil, err
 		}
 		l.b = b
 	}
@@ -154,7 +236,7 @@ func readDWConv(ld *weightLoader, prefix string, channels, kernel int) (dwConv, 
 	if err != nil {
 		return dwConv{}, err
 	}
-	return dwConv{w: w, b: b, channels: channels, kernel: kernel}, nil
+	return makeDWConv(w, b, channels, kernel), nil
 }
 
 func validateNarConfig(cfg ModelConfig) (NarConfig, error) {
@@ -197,6 +279,11 @@ func validateNarConfig(cfg ModelConfig) (NarConfig, error) {
 	if cfg.Meta.HeadDim != 0 && cfg.Meta.HeadDim != nar.DModel/nar.NHeads {
 		return nar, fmt.Errorf("unig2p: meta.head_dim %d does not match d_model/n_heads %d", cfg.Meta.HeadDim, nar.DModel/nar.NHeads)
 	}
+	if nar.SelfCondCTC {
+		if nar.SelfCondLayer < 0 || nar.SelfCondLayer >= nar.NLayers {
+			return nar, fmt.Errorf("unig2p: nar_config.self_cond_layer %d is outside [0, %d)", nar.SelfCondLayer, nar.NLayers)
+		}
+	}
 	return nar, nil
 }
 
@@ -224,11 +311,11 @@ func Load(dir string, opts ...Option) (*Model, error) {
 	}
 
 	path := filepath.Join(dir, "model.safetensors")
-	sf, err := autograd.OpenSafeTensorFile(path)
+	sf, err := openSafeTensors(path)
 	if err != nil {
 		return nil, fmt.Errorf("unig2p: open %s: %w", path, err)
 	}
-	defer sf.Close()
+	defer sf.close()
 	ld := &weightLoader{sf: sf, used: make(map[string]bool)}
 
 	half := nar.DModel / 2
@@ -287,10 +374,10 @@ func Load(dir string, opts ...Option) (*Model, error) {
 		}
 		if (i+1)%nar.MoeEvery == 0 {
 			moe := &moeFFN{
-				eFC1: make([]linear, nar.NExperts),
-				eFC2: make([]linear, nar.NExperts),
+				eFC1: make([]*lazyLinear, nar.NExperts),
+				eFC2: make([]*lazyLinear, nar.NExperts),
 			}
-			if moe.routerW, err = ld.read(prefix+".ffn.router.weight", nar.NExperts, nar.DModel); err != nil {
+			if moe.router, err = readLinear(ld, prefix+".ffn.router", nar.DModel, nar.NExperts, false); err != nil {
 				return nil, err
 			}
 			if moe.sFC1, err = readLinear(ld, prefix+".ffn.s_fc1", nar.DModel, nar.DShared, true); err != nil {
@@ -300,10 +387,10 @@ func Load(dir string, opts ...Option) (*Model, error) {
 				return nil, err
 			}
 			for e := 0; e < nar.NExperts; e++ {
-				if moe.eFC1[e], err = readLinear(ld, fmt.Sprintf("%s.ffn.e_fc1.%d", prefix, e), nar.DModel, nar.DExpert, true); err != nil {
+				if moe.eFC1[e], err = readLazyLinear(ld, fmt.Sprintf("%s.ffn.e_fc1.%d", prefix, e), nar.DModel, nar.DExpert, true); err != nil {
 					return nil, err
 				}
-				if moe.eFC2[e], err = readLinear(ld, fmt.Sprintf("%s.ffn.e_fc2.%d", prefix, e), nar.DExpert, nar.DModel, true); err != nil {
+				if moe.eFC2[e], err = readLazyLinear(ld, fmt.Sprintf("%s.ffn.e_fc2.%d", prefix, e), nar.DExpert, nar.DModel, true); err != nil {
 					return nil, err
 				}
 			}
@@ -357,8 +444,22 @@ func Load(dir string, opts ...Option) (*Model, error) {
 	if m.ctcHead, err = readLinear(ld, "ctc_head", nar.DRefiner, nar.DecVocab, true); err != nil {
 		return nil, err
 	}
+	if nar.SelfCondCTC {
+		if m.interNorm, err = readNorm(ld, "inter_norm", nar.DModel); err != nil {
+			return nil, err
+		}
+		if m.interUpsample, err = readLinear(ld, "inter_upsample", nar.DModel, nar.Upsample*nar.DRefiner, true); err != nil {
+			return nil, err
+		}
+		if m.interHead, err = readLinear(ld, "inter_head", nar.DRefiner, nar.DecVocab, true); err != nil {
+			return nil, err
+		}
+		if m.condProj, err = readLinear(ld, "cond_proj", nar.DecVocab, nar.DModel, true); err != nil {
+			return nil, err
+		}
+	}
 
-	names := sf.Names()
+	names := sf.names()
 	var unused []string
 	for _, name := range names {
 		if !ld.used[name] {
@@ -392,6 +493,10 @@ func (m *Model) Close() error {
 	m.refiners = nil
 	m.outNorm = normWeights{}
 	m.ctcHead = linear{}
+	m.interNorm = normWeights{}
+	m.interUpsample = linear{}
+	m.interHead = linear{}
+	m.condProj = linear{}
 	return nil
 }
 
@@ -413,15 +518,6 @@ func (m *Model) GenerateIDs(text, lang, fmtName string, overrides []OverrideRule
 	return m.cfg.CollapseCTCIDs(raw), nil
 }
 
-// Predict runs the model and decodes the predicted tokens into text.
-func (m *Model) Predict(text, lang, fmtName string, overrides []OverrideRule) (string, error) {
-	ids, err := m.GenerateIDs(text, lang, fmtName, overrides)
-	if err != nil {
-		return "", err
-	}
-	return m.cfg.DecodeIDs(ids), nil
-}
-
 func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 	seq := len(slots)
 	D := m.nar.DModel
@@ -433,7 +529,11 @@ func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 		return nil, fmt.Errorf("unig2p: encoder input has %d slots, model supports at most %d", seq, len(m.emb.pe)/D)
 	}
 
-	e := make([]float32, seq*4*half)
+	sc := scratchPool.Get().(*inferScratch)
+	defer scratchPool.Put(sc)
+
+	sc.e = ensureF32(sc.e, seq*4*half)
+	e := sc.e
 	for t, row := range slots {
 		base := t * 4 * half
 		for s := 0; s < 4; s++ {
@@ -445,8 +545,9 @@ func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 		}
 	}
 
-	x := m.emb.proj.forward(e, seq, m.workers)
-	x = layerNorm(x, seq, D, m.emb.norm)
+	sc.y = m.emb.proj.forwardInto(sc.y, e, seq, m.workers)
+	sc.x = layerNormInto(sc.x, sc.y, seq, D, m.emb.norm)
+	x := sc.x
 	cond := make([]float32, D)
 	for d := 0; d < D; d++ {
 		cond[d] = x[D+d] + x[2*D+d]
@@ -458,198 +559,263 @@ func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 			row[d] += cond[d] + per[d]
 		}
 	}
-	c3 := m.emb.dw3.forward(x, seq)
-	c5 := m.emb.dw5.forward(x, seq)
-	for i := range c3 {
-		c3[i] = silu(c3[i] + c5[i])
+	sc.c1 = m.emb.dw3.forwardInto(sc.c1, x, seq)
+	sc.c2 = m.emb.dw5.forwardInto(sc.c2, x, seq)
+	for i := range sc.c1 {
+		sc.c1[i] = silu(sc.c1[i] + sc.c2[i])
 	}
-	stem := m.emb.stemPW.forward(c3, seq, m.workers)
+	sc.proj = m.emb.stemPW.forwardInto(sc.proj, sc.c1, seq, m.workers)
 	for i := range x {
-		x[i] += stem[i]
+		x[i] += sc.proj[i]
 	}
 
 	for i := range m.layers {
-		x = m.layers[i].forward(x, seq, m.nar, m.workers)
+		m.layers[i].forward(sc, x, seq, m.nar, m.workers)
+		if m.nar.SelfCondCTC && i == m.nar.SelfCondLayer {
+			bodyLen := seq - 3
+			if bodyLen <= 0 {
+				return nil, fmt.Errorf("unig2p: encoder input has no body tokens after header (slots=%d)", seq)
+			}
+			sc.interX = layerNormInto(sc.interX, x[3*D:], bodyLen, D, m.interNorm)
+			sc.interU = m.interUpsample.forwardInto(sc.interU, sc.interX, bodyLen, m.workers)
+			siluInPlace(sc.interU)
+			up := m.nar.Upsample
+			midSeq := bodyLen * up
+			sc.interLogits = m.interHead.forwardInto(sc.interLogits, sc.interU, midSeq, m.workers)
+			sc.interProbs = ensureF32(sc.interProbs, bodyLen*m.decVocab)
+			clear(sc.interProbs)
+			invUp := float32(1) / float32(up)
+			for t := 0; t < bodyLen; t++ {
+				acc := sc.interProbs[t*m.decVocab : (t+1)*m.decVocab]
+				for u := 0; u < up; u++ {
+					off := (t*up + u) * m.decVocab
+					row := sc.interLogits[off : off+m.decVocab]
+					softmaxInPlace(row)
+					for j, p := range row {
+						acc[j] += p
+					}
+				}
+				for j := range acc {
+					acc[j] *= invUp
+				}
+			}
+			sc.interCond = m.condProj.forwardInto(sc.interCond, sc.interProbs, bodyLen, m.workers)
+			for j, c := range sc.interCond {
+				x[3*D+j] += c
+			}
+		}
 	}
-	x = layerNorm(x, seq, D, m.encNorm)
+	sc.y = layerNormInto(sc.y, x, seq, D, m.encNorm)
 
 	bodyLen := seq - 3
 	if bodyLen <= 0 {
 		return nil, fmt.Errorf("unig2p: encoder input has no body tokens after header (slots=%d)", seq)
 	}
-	body := x[3*D:]
-	u := m.upsampleProj.forward(body, bodyLen, m.workers)
-	siluInPlace(u)
+	body := sc.y[3*D:]
+	sc.u = m.upsampleProj.forwardInto(sc.u, body, bodyLen, m.workers)
+	siluInPlace(sc.u)
 	outSeq := bodyLen * m.nar.Upsample
 	for j := range m.refiners {
-		u = m.refiners[j].forward(u, outSeq, m.workers)
+		m.refiners[j].forward(sc, sc.u, outSeq, m.workers)
 	}
-	u = layerNorm(u, outSeq, m.nar.DRefiner, m.outNorm)
-	logits := m.ctcHead.forward(u, outSeq, m.workers)
+	sc.refY = layerNormInto(sc.refY, sc.u, outSeq, m.nar.DRefiner, m.outNorm)
+	sc.logits = m.ctcHead.forwardInto(sc.logits, sc.refY, outSeq, m.workers)
 
 	ids := make([]int, outSeq)
 	for t := 0; t < outSeq; t++ {
-		ids[t] = argmaxFirst(logits[t*m.decVocab : (t+1)*m.decVocab])
+		ids[t] = argmaxFirst(sc.logits[t*m.decVocab : (t+1)*m.decVocab])
 	}
 	return ids, nil
 }
 
-func (l *encoderLayer) forward(x []float32, seq int, nar NarConfig, workers int) []float32 {
+func (l *encoderLayer) forward(sc *inferScratch, x []float32, seq int, nar NarConfig, workers int) {
 	D := nar.DModel
 	H := nar.NHeads
 	hd := D / H
 
-	y := layerNorm(x, seq, D, l.norm1)
-	qkv := l.qkv.forward(y, seq, workers)
-	attOut := make([]float32, seq*D)
-	score := make([]float32, seq)
+	sc.y = layerNormInto(sc.y, x, seq, D, l.norm1)
+	sc.qkv = l.qkv.forwardInto(sc.qkv, sc.y, seq, workers)
+	qkv := sc.qkv
+	sc.attOut = ensureF32(sc.attOut, seq*D)
+	attOut := sc.attOut
+	clear(attOut)
 	scale := float32(1 / math.Sqrt(float64(hd)))
 	stride := 3 * D
-	for h := 0; h < H; h++ {
-		off := h * hd
-		for i := 0; i < seq; i++ {
-			qbase := i*stride + off
-			for j := 0; j < seq; j++ {
-				kbase := j*stride + D + off
-				var dot float32
-				for d := 0; d < hd; d++ {
-					dot += qkv[qbase+d] * qkv[kbase+d]
+	if workers > 1 && H > 1 && seq >= 16 {
+		var wg sync.WaitGroup
+		wg.Add(H)
+		for h := 0; h < H; h++ {
+			go func(h int) {
+				defer wg.Done()
+				off := h * hd
+				localScore := make([]float32, seq)
+				for i := 0; i < seq; i++ {
+					qRow := qkv[i*stride+off : i*stride+off+hd]
+					for j := 0; j < seq; j++ {
+						kRow := qkv[j*stride+D+off : j*stride+D+off+hd]
+						localScore[j] = dot4(qRow, kRow) * scale
+					}
+					softmaxInPlace(localScore)
+					outRow := attOut[i*D+off : i*D+off+hd]
+					for j := 0; j < seq; j++ {
+						a := localScore[j]
+						if a == 0 {
+							continue
+						}
+						vRow := qkv[j*stride+2*D+off : j*stride+2*D+off+hd]
+						axpy4(outRow, vRow, a)
+					}
 				}
-				score[j] = dot * scale
-			}
-			softmaxInPlace(score)
-			outRow := attOut[i*D+off : i*D+off+hd]
-			for j := 0; j < seq; j++ {
-				a := score[j]
-				if a == 0 {
-					continue
-				}
-				vbase := j*stride + 2*D + off
-				for d := 0; d < hd; d++ {
-					outRow[d] += a * qkv[vbase+d]
-				}
-			}
+			}(h)
 		}
-	}
-	p := l.proj.forward(attOut, seq, workers)
-	for i := range x {
-		x[i] += p[i]
-	}
-
-	yc := layerNorm(x, seq, D, l.normC)
-	c := l.dw.forward(yc, seq)
-	siluInPlace(c)
-	pw := l.pw.forward(c, seq, workers)
-	for i := range x {
-		x[i] += pw[i]
-	}
-
-	yf := layerNorm(x, seq, D, l.norm2)
-	var fo []float32
-	if l.moe != nil {
-		fo = l.moe.forward(yf, seq, D, workers)
+		wg.Wait()
 	} else {
-		h := l.dense.fc1.forward(yf, seq, workers)
-		siluInPlace(h)
-		fo = l.dense.fc2.forward(h, seq, workers)
+		sc.score = ensureF32(sc.score, seq)
+		score := sc.score
+		for h := 0; h < H; h++ {
+			off := h * hd
+			for i := 0; i < seq; i++ {
+				qRow := qkv[i*stride+off : i*stride+off+hd]
+				for j := 0; j < seq; j++ {
+					kRow := qkv[j*stride+D+off : j*stride+D+off+hd]
+					score[j] = dot4(qRow, kRow) * scale
+				}
+				softmaxInPlace(score)
+				outRow := attOut[i*D+off : i*D+off+hd]
+				for j := 0; j < seq; j++ {
+					a := score[j]
+					if a == 0 {
+						continue
+					}
+					vRow := qkv[j*stride+2*D+off : j*stride+2*D+off+hd]
+					axpy4(outRow, vRow, a)
+				}
+			}
+		}
 	}
+	sc.proj = l.proj.forwardInto(sc.proj, attOut, seq, workers)
 	for i := range x {
-		x[i] += fo[i]
+		x[i] += sc.proj[i]
 	}
-	return x
+
+	sc.y = layerNormInto(sc.y, x, seq, D, l.normC)
+	sc.c1 = l.dw.forwardInto(sc.c1, sc.y, seq)
+	siluInPlace(sc.c1)
+	sc.proj = l.pw.forwardInto(sc.proj, sc.c1, seq, workers)
+	for i := range x {
+		x[i] += sc.proj[i]
+	}
+
+	sc.y = layerNormInto(sc.y, x, seq, D, l.norm2)
+	if l.moe != nil {
+		l.moe.forward(sc, sc.y, x, seq, D, workers)
+	} else {
+		sc.ffnH = l.dense.fc1.forwardInto(sc.ffnH, sc.y, seq, workers)
+		siluInPlace(sc.ffnH)
+		sc.ffnOut = l.dense.fc2.forwardInto(sc.ffnOut, sc.ffnH, seq, workers)
+		for i := range x {
+			x[i] += sc.ffnOut[i]
+		}
+	}
 }
 
-func (m *moeFFN) forward(y []float32, seq, dim, workers int) []float32 {
-	h := m.sFC1.forward(y, seq, workers)
-	siluInPlace(h)
-	shared := m.sFC2.forward(h, seq, workers)
+func (m *moeFFN) forward(sc *inferScratch, y, x []float32, seq, dim, workers int) {
+	sc.sharedH = m.sFC1.forwardInto(sc.sharedH, y, seq, workers)
+	siluInPlace(sc.sharedH)
+	sc.sharedOut = m.sFC2.forwardInto(sc.sharedOut, sc.sharedH, seq, workers)
+	for i := range x {
+		x[i] += sc.sharedOut[i]
+	}
 
-	experts := len(m.routerW) / dim
-	topIdx := make([]int, seq)
-	topW := make([]float32, seq)
-	probs := make([]float32, experts)
+	experts := m.router.out
+	sc.routerOut = m.router.forwardInto(sc.routerOut, y, seq, workers)
+	sc.topIdx = ensureInt(sc.topIdx, seq)
+	sc.topW = ensureF32(sc.topW, seq)
+	if cap(sc.groups) < experts {
+		sc.groups = make([][]int, experts)
+	} else {
+		sc.groups = sc.groups[:experts]
+	}
+	for e := 0; e < experts; e++ {
+		sc.groups[e] = sc.groups[e][:0]
+	}
+
 	for t := 0; t < seq; t++ {
-		xr := y[t*dim : (t+1)*dim]
-		mx := float32(math.Inf(-1))
-		for e := 0; e < experts; e++ {
-			w := m.routerW[e*dim : (e+1)*dim]
-			var dot float32
-			for d := 0; d < dim; d++ {
-				dot += xr[d] * w[d]
-			}
-			probs[e] = dot
-			if dot > mx {
-				mx = dot
-			}
-		}
-		var sum float32
-		for e, v := range probs {
-			ev := float32(math.Exp(float64(v - mx)))
-			probs[e] = ev
-			sum += ev
-		}
-		inv := float32(1) / sum
-		best := 0
-		bestProb := float32(-1)
-		for e := range probs {
-			p := probs[e] * inv
-			probs[e] = p
-			if p > bestProb {
-				bestProb = p
-				best = e
-			}
-		}
-		topIdx[t] = best
-		topW[t] = bestProb
+		probs := sc.routerOut[t*experts : (t+1)*experts]
+		softmaxInPlace(probs)
+		best := argmaxFirst(probs)
+		sc.topIdx[t] = best
+		sc.topW[t] = probs[best]
+		sc.groups[best] = append(sc.groups[best], t)
 	}
 
-	groups := make([][]int, experts)
-	for t, e := range topIdx {
-		groups[e] = append(groups[e], t)
+	active := make([]int, 0, experts)
+	for e, idx := range sc.groups {
+		if len(idx) > 0 {
+			active = append(active, e)
+		}
 	}
-	routed := make([]float32, seq*dim)
-	for e, idx := range groups {
-		n := len(idx)
-		if n == 0 {
-			continue
+	if workers > 1 && len(active) > 1 {
+		nw := workers
+		if nw > len(active) {
+			nw = len(active)
 		}
-		xe := make([]float32, n*dim)
-		for k, t := range idx {
-			copy(xe[k*dim:(k+1)*dim], y[t*dim:(t+1)*dim])
+		var wg sync.WaitGroup
+		wg.Add(nw)
+		for w := 0; w < nw; w++ {
+			go func(w int) {
+				defer wg.Done()
+				var xe, he, ye []float32
+				for a := w; a < len(active); a += nw {
+					e := active[a]
+					idx := sc.groups[e]
+					n := len(idx)
+					xe = ensureF32(xe, n*dim)
+					for k, t := range idx {
+						copy(xe[k*dim:(k+1)*dim], y[t*dim:(t+1)*dim])
+					}
+					he = m.eFC1[e].forwardInto(he, xe, n, 1)
+					siluInPlace(he)
+					ye = m.eFC2[e].forwardInto(ye, he, n, 1)
+					for k, t := range idx {
+						axpy4(x[t*dim:(t+1)*dim], ye[k*dim:(k+1)*dim], sc.topW[t])
+					}
+				}
+			}(w)
 		}
-		he := m.eFC1[e].forward(xe, n, workers)
-		siluInPlace(he)
-		ye := m.eFC2[e].forward(he, n, workers)
-		for k, t := range idx {
-			w := topW[t]
-			yo := routed[t*dim : (t+1)*dim]
-			yr := ye[k*dim : (k+1)*dim]
-			for d := 0; d < dim; d++ {
-				yo[d] += yr[d] * w
+		wg.Wait()
+	} else {
+		for _, e := range active {
+			idx := sc.groups[e]
+			n := len(idx)
+			sc.xe = ensureF32(sc.xe, n*dim)
+			for k, t := range idx {
+				copy(sc.xe[k*dim:(k+1)*dim], y[t*dim:(t+1)*dim])
+			}
+			sc.he = m.eFC1[e].forwardInto(sc.he, sc.xe, n, 1)
+			siluInPlace(sc.he)
+			sc.ye = m.eFC2[e].forwardInto(sc.ye, sc.he, n, 1)
+			for k, t := range idx {
+				axpy4(x[t*dim:(t+1)*dim], sc.ye[k*dim:(k+1)*dim], sc.topW[t])
 			}
 		}
 	}
-	for i := range routed {
-		routed[i] += shared[i]
-	}
-	return routed
 }
 
-func (r *refinerBlock) forward(x []float32, seq, workers int) []float32 {
+func (r *refinerBlock) forward(sc *inferScratch, x []float32, seq, workers int) {
 	dim := r.pw.in
-	y := layerNorm(x, seq, dim, r.norm1)
-	c := r.dw.forward(y, seq)
-	siluInPlace(c)
-	p := r.pw.forward(c, seq, workers)
+	sc.refY = layerNormInto(sc.refY, x, seq, dim, r.norm1)
+	sc.refC = r.dw.forwardInto(sc.refC, sc.refY, seq)
+	siluInPlace(sc.refC)
+	sc.refP = r.pw.forwardInto(sc.refP, sc.refC, seq, workers)
 	for i := range x {
-		x[i] += p[i]
+		x[i] += sc.refP[i]
 	}
-	yf := layerNorm(x, seq, dim, r.norm2)
-	h := r.fc1.forward(yf, seq, workers)
-	siluInPlace(h)
-	f := r.fc2.forward(h, seq, workers)
+	sc.refY = layerNormInto(sc.refY, x, seq, dim, r.norm2)
+	sc.refH = r.fc1.forwardInto(sc.refH, sc.refY, seq, workers)
+	siluInPlace(sc.refH)
+	sc.refP = r.fc2.forwardInto(sc.refP, sc.refH, seq, workers)
 	for i := range x {
-		x[i] += f[i]
+		x[i] += sc.refP[i]
 	}
-	return x
 }

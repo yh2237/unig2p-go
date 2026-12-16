@@ -6,7 +6,9 @@ import (
 	"testing"
 )
 
-const benchmarkModelDir = "out/model-v0.1.0"
+const benchmarkModelDir = "out/model-v0.3.0"
+
+const benchmarkModelInt8Dir = "out/model-v0.3.0-int8"
 
 type predictBenchCase struct {
 	name string
@@ -41,15 +43,15 @@ var (
 	benchmarkIDsSink  []int
 )
 
-func loadBenchmarkModel(b *testing.B, opts ...Option) *Model {
+func loadBenchmarkModelFrom(b *testing.B, dir string, opts ...Option) *Model {
 	b.Helper()
-	if _, err := os.Stat(filepath.Join(benchmarkModelDir, "model.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "model.json")); err != nil {
 		b.Skipf("model not available: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(benchmarkModelDir, "model.safetensors")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "model.safetensors")); err != nil {
 		b.Skipf("model not available: %v", err)
 	}
-	m, err := Load(benchmarkModelDir, opts...)
+	m, err := Load(dir, opts...)
 	if err != nil {
 		b.Fatalf("Load: %v", err)
 	}
@@ -61,8 +63,13 @@ func loadBenchmarkModel(b *testing.B, opts ...Option) *Model {
 	return m
 }
 
-func benchmarkPredict(b *testing.B, opts ...Option) {
-	m := loadBenchmarkModel(b, opts...)
+func loadBenchmarkModel(b *testing.B, opts ...Option) *Model {
+	b.Helper()
+	return loadBenchmarkModelFrom(b, benchmarkModelDir, opts...)
+}
+
+func benchmarkPredictDir(b *testing.B, dir string, opts ...Option) {
+	m := loadBenchmarkModelFrom(b, dir, opts...)
 	for _, tc := range predictBenchCases {
 		b.Run(tc.name, func(b *testing.B) {
 			if _, err := m.Predict(tc.text, tc.lang, tc.fmt, nil); err != nil {
@@ -82,11 +89,15 @@ func benchmarkPredict(b *testing.B, opts ...Option) {
 }
 
 func BenchmarkPredict(b *testing.B) {
-	benchmarkPredict(b)
+	benchmarkPredictDir(b, benchmarkModelDir)
 }
 
 func BenchmarkPredictWorkers1(b *testing.B) {
-	benchmarkPredict(b, WithWorkers(1))
+	benchmarkPredictDir(b, benchmarkModelDir, WithWorkers(1))
+}
+
+func BenchmarkPredictInt8(b *testing.B) {
+	benchmarkPredictDir(b, benchmarkModelInt8Dir)
 }
 
 func BenchmarkGenerateIDs(b *testing.B) {

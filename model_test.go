@@ -6,20 +6,22 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/yh2237/gograd/tensor"
 )
 
 func TestLinearForward(t *testing.T) {
 	l := linear{
-		in:  3,
-		out: 2,
-		w:   []float32{1, 2, 3, -1, 0, 1},
-		b:   []float32{0.5, -0.5},
+		in:     3,
+		out:    2,
+		packed: tensor.PackB([]float32{1, 2, 3, -1, 0, 1}, 2, 3, true),
+		b:      []float32{0.5, -0.5},
 	}
 	x := []float32{
 		1, 0, 2,
 		2, 1, -1,
 	}
-	got := l.forward(x, 2, 1)
+	got := l.forwardInto(nil, x, 2, 1)
 	want := []float32{
 		1*1 + 0*2 + 2*3 + 0.5,
 		1*-1 + 0*0 + 2*1 - 0.5,
@@ -37,7 +39,7 @@ func TestLayerNormForward(t *testing.T) {
 	dim := 3
 	x := []float32{1, 2, 3, 10, 10, 10}
 	n := normWeights{w: []float32{1, 1, 1}, b: []float32{0, 0, 0}}
-	got := layerNorm(x, 2, dim, n)
+	got := layerNormInto(nil, x, 2, dim, n)
 	inv := float32(1 / math.Sqrt(2.0/3.0+float64(layerNormEps)))
 	want := []float32{-inv, 0, inv, 0, 0, 0}
 	for i := range want {
@@ -47,7 +49,7 @@ func TestLayerNormForward(t *testing.T) {
 	}
 
 	n = normWeights{w: []float32{2, 2, 2}, b: []float32{1, 2, 3}}
-	got = layerNorm([]float32{1, 2, 3}, 1, dim, n)
+	got = layerNormInto(nil, []float32{1, 2, 3}, 1, dim, n)
 	want = []float32{-2*inv + 1, 2, 2*inv + 3}
 	for i := range want {
 		if math.Abs(float64(got[i]-want[i])) > 1e-5 {
@@ -57,18 +59,13 @@ func TestLayerNormForward(t *testing.T) {
 }
 
 func TestDepthwiseConvForward(t *testing.T) {
-	c := dwConv{
-		channels: 2,
-		kernel:   3,
-		w:        []float32{1, 2, 3, 4, 5, 6},
-		b:        []float32{0.5, -1},
-	}
+	c := makeDWConv([]float32{1, 2, 3, 4, 5, 6}, []float32{0.5, -1}, 2, 3)
 	x := []float32{
 		1, 10,
 		2, 20,
 		3, 30,
 	}
-	got := c.forward(x, 3)
+	got := c.forwardInto(nil, x, 3)
 	want := []float32{
 		8.5, 169,
 		14.5, 319,

@@ -145,7 +145,7 @@ func (c ModelConfig) DecodeIDs(ids []int) string {
 		if len(buf) == 0 {
 			return
 		}
-		out.WriteString(decodeUTF8Replace(buf))
+		out.WriteString(decodeUTF8Ignore(buf))
 		buf = buf[:0]
 	}
 
@@ -172,71 +172,18 @@ func (c ModelConfig) DecodeIDs(ids []int) string {
 	return out.String()
 }
 
-// decodeUTF8Replace decodes UTF-8 bytes, replacing each maximal invalid
-// subsequence with U+FFFD like Python's bytes.decode("utf-8", "replace").
-func decodeUTF8Replace(b []byte) string {
+// decodeUTF8Ignore decodes UTF-8 bytes while dropping invalid byte fragments,
+// matching Python's bytes.decode("utf-8", errors="ignore").
+func decodeUTF8Ignore(b []byte) string {
 	var out strings.Builder
 	for len(b) > 0 {
-		c := b[0]
-		if c < 0x80 {
-			out.WriteByte(c)
+		r, size := utf8.DecodeRune(b)
+		if r == utf8.RuneError && size == 1 {
 			b = b[1:]
 			continue
 		}
-		var need int
-		lo, hi := byte(0x80), byte(0xBF)
-		switch {
-		case c >= 0xC2 && c <= 0xDF:
-			need = 1
-		case c == 0xE0:
-			need = 2
-			lo = 0xA0
-		case c >= 0xE1 && c <= 0xEC:
-			need = 2
-		case c == 0xED:
-			need = 2
-			hi = 0x9F
-		case c >= 0xEE && c <= 0xEF:
-			need = 2
-		case c == 0xF0:
-			need = 3
-			lo = 0x90
-		case c >= 0xF1 && c <= 0xF3:
-			need = 3
-		case c == 0xF4:
-			need = 3
-			hi = 0x8F
-		default:
-			out.WriteRune(utf8.RuneError)
-			b = b[1:]
-			continue
-		}
-
-		i := 1
-		valid := true
-		for pos := 0; pos < need; pos++ {
-			if i >= len(b) {
-				valid = false
-				break
-			}
-			minB, maxB := byte(0x80), byte(0xBF)
-			if pos == 0 {
-				minB, maxB = lo, hi
-			}
-			if b[i] < minB || b[i] > maxB {
-				valid = false
-				break
-			}
-			i++
-		}
-		if valid {
-			r, size := utf8.DecodeRune(b[:i])
-			out.WriteRune(r)
-			b = b[size:]
-		} else {
-			out.WriteRune(utf8.RuneError)
-			b = b[i:]
-		}
+		out.WriteRune(r)
+		b = b[size:]
 	}
 	return out.String()
 }

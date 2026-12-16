@@ -62,15 +62,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		overrides overrideList
 		workers   int
 		readStdin bool
+		noNorm    bool
 	)
 	fs.StringVar(&modelDir, "model", "", "model directory containing model.json and model.safetensors")
-	fs.StringVar(&lang, "lang", "", "target language, e.g. ja or en")
-	fs.StringVar(&fmtName, "fmt", "", "output format, e.g. kana_pron or ipa")
+	fs.StringVar(&lang, "lang", "", "target language (v0.3.0: ja, en, zh, es, pt, ko, fr, de, nl, vi, fi, ro, sv, sw, yue, is)")
+	fs.StringVar(&fmtName, "fmt", "", "output format, e.g. kana_pron, kana, ipa, arpabet, pinyin")
 	fs.Var(&overrides, "override", "SURFACE=READING (repeatable)")
 	fs.IntVar(&workers, "workers", 0, "CPU workers for matrix multiplication")
 	fs.BoolVar(&readStdin, "stdin", false, "read one utterance per line from stdin")
+	fs.BoolVar(&noNorm, "no-norm", false, "disable lightweight text normalization in Predict")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: unig2p-go --model DIR --lang LANG --fmt FMT [--override SURFACE=READING]... [--workers N] [--stdin] [TEXT]")
+		fmt.Fprintln(stderr, "usage: unig2p-go --model DIR --lang LANG --fmt FMT [--override SURFACE=READING]... [--workers N] [--no-norm] [--stdin] [TEXT]")
+		fmt.Fprintln(stderr, "  supported v0.3.0 languages: ja, en, zh, es, pt, ko, fr, de, nl, vi, fi, ro, sv, sw, yue, is")
+		fmt.Fprintln(stderr, "  formats: kana, kana_pron, kana_accent, ipa, arpabet, pinyin, pinyin_pron, hangul_pron, romaji")
 	}
 
 	if err := fs.Parse(args); err != nil {
@@ -141,7 +145,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout)
 			return true
 		}
-		result, err := model.Predict(text, lang, fmtName, overrides)
+		result, err := model.PredictWithOptions(text, lang, fmtName, overrides, unig2p.PredictOptions{Normalize: !noNorm})
 		if err != nil {
 			if lineNo > 0 {
 				fmt.Fprintf(stderr, "unig2p-go: line %d: %v\n", lineNo, err)

@@ -84,6 +84,7 @@ type goldenCase struct {
 	Lang      string                `json:"lang"`
 	Fmt       string                `json:"fmt"`
 	Overrides []unig2p.OverrideRule `json:"overrides"`
+	FP32IDs   []int                 `json:"fp32_ids"`
 	FP32Text  string                `json:"fp32_text"`
 }
 
@@ -127,5 +128,74 @@ func TestCLIGolden(t *testing.T) {
 	}
 	if got, want := strings.TrimSuffix(stdout.String(), "\n"), tc.FP32Text; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
+
+func TestCLIV030NormalizationAndNoNorm(t *testing.T) {
+	const modelDir = "../../out/model-v0.3.0"
+	if _, err := os.Stat(filepath.Join(modelDir, "model.safetensors")); err != nil {
+		t.Skipf("model not available: %v", err)
+	}
+	data, err := os.ReadFile("../../testdata/golden_v030.json")
+	if err != nil {
+		t.Skipf("golden fixture not available: %v", err)
+	}
+	var golden goldenFile
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatalf("parse golden_v030.json: %v", err)
+	}
+	byName := make(map[string]goldenCase, len(golden.Cases))
+	for _, tc := range golden.Cases {
+		byName[tc.Name] = tc
+	}
+	cfg, err := unig2p.LoadConfig(modelDir)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	for _, name := range []string{"ja_norm_units", "ja_pron_override_norm", "ja_pron_long_chunk_override"} {
+		tc, ok := byName[name]
+		if !ok {
+			t.Fatalf("golden_v030 case %s not found", name)
+		}
+		args := []string{"--model", modelDir, "--lang", tc.Lang, "--fmt", tc.Fmt}
+		for _, o := range tc.Overrides {
+			args = append(args, "--override", o.Surface+"="+o.Reading)
+		}
+		args = append(args, tc.Text)
+		var stdout, stderr bytes.Buffer
+		if code := run(args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%s) exited %d: %s", name, code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("unexpected stderr for %s: %s", name, stderr.String())
+		}
+		if got := strings.TrimSuffix(stdout.String(), "\n"); got != tc.FP32Text {
+			t.Errorf("%s stdout = %q, want %q", name, got, tc.FP32Text)
+		}
+	}
+
+	tc := byName["ja_norm_units"]
+	args := []string{"--model", modelDir, "--lang", tc.Lang, "--fmt", tc.Fmt, "--no-norm", tc.Text}
+	var stdout, stderr bytes.Buffer
+	if code := run(args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("run --no-norm exited %d: %s", code, stderr.String())
+	}
+	wantNoNorm := cfg.DecodeIDs(tc.FP32IDs)
+	if got := strings.TrimSuffix(stdout.String(), "\n"); got != wantNoNorm {
+		t.Errorf("--no-norm stdout = %q, want %q", got, wantNoNorm)
+	}
+}
+
+func TestCLIHelpListsV030Languages(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--help"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("--help exited %d", code)
+	}
+	help := stderr.String()
+	for _, part := range []string{"--no-norm", "yue", "is", "fi", "ro", "sv", "sw"} {
+		if !strings.Contains(help, part) {
+			t.Errorf("help does not mention %q:\n%s", part, help)
+		}
 	}
 }
