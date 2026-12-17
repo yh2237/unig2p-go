@@ -19,6 +19,8 @@ type linear struct {
 type lazyLinear struct {
 	once   sync.Once
 	w      []float32
+	q      []int8
+	scales []float32
 	packed *tensor.PackedB
 	b      []float32
 	in     int
@@ -68,7 +70,80 @@ func (l *lazyLinear) ensurePacked() *tensor.PackedB {
 	return l.packed
 }
 
+func dotInt8F32(x []float32, q []int8) float32 {
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
+	n := len(x)
+	i := 0
+	for ; i+7 < n; i += 8 {
+		s0 += x[i] * float32(q[i])
+		s1 += x[i+1] * float32(q[i+1])
+		s2 += x[i+2] * float32(q[i+2])
+		s3 += x[i+3] * float32(q[i+3])
+		s4 += x[i+4] * float32(q[i+4])
+		s5 += x[i+5] * float32(q[i+5])
+		s6 += x[i+6] * float32(q[i+6])
+		s7 += x[i+7] * float32(q[i+7])
+	}
+	sum := ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))
+	for ; i < n; i++ {
+		sum += x[i] * float32(q[i])
+	}
+	return sum
+}
+
+func (l *lazyLinear) forwardInt8Into(dst, x []float32, rows int) []float32 {
+	return l.forwardInt8Workers(dst, x, rows, 1)
+}
+
+func (l *lazyLinear) forwardInt8Workers(dst, x []float32, rows, workers int) []float32 {
+	n := rows * l.out
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
+	}
+	in, out := l.in, l.out
+	q := l.q
+	scales := l.scales
+	b := l.b
+	computeRange := func(r, oStart, oEnd int) {
+		xRow := x[r*in : (r+1)*in]
+		dstRow := dst[r*out : (r+1)*out]
+		for o := oStart; o < oEnd; o++ {
+			v := dotInt8F32(xRow, q[o*in:(o+1)*in]) * scales[o]
+			if b != nil {
+				v += b[o]
+			}
+			dstRow[o] = v
+		}
+	}
+	nw := effectiveWorkers(rows, out, in, workers)
+	if nw <= 1 {
+		for r := 0; r < rows; r++ {
+			computeRange(r, 0, out)
+		}
+		return dst
+	}
+	var wg sync.WaitGroup
+	wg.Add(nw)
+	for w := 0; w < nw; w++ {
+		oStart := out * w / nw
+		oEnd := out * (w + 1) / nw
+		go func() {
+			defer wg.Done()
+			for r := 0; r < rows; r++ {
+				computeRange(r, oStart, oEnd)
+			}
+		}()
+	}
+	wg.Wait()
+	return dst
+}
+
 func (l *lazyLinear) forwardInto(dst, x []float32, rows, workers int) []float32 {
+	if l.q != nil {
+		return l.forwardInt8Workers(dst, x, rows, workers)
+	}
 	n := rows * l.out
 	if cap(dst) < n {
 		dst = make([]float32, n)

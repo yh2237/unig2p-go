@@ -92,10 +92,14 @@ type Model struct {
 	outNorm      normWeights
 	ctcHead      linear
 
-	interNorm     normWeights
-	interUpsample linear
-	interHead     linear
-	condProj      linear
+	interNorm      normWeights
+	interUpsample  linear
+	interHead      linear
+	condProj       linear
+	interNorm2     normWeights
+	interUpsample2 linear
+	interHead2     linear
+	condProj2      linear
 
 	mu     sync.RWMutex
 	closed bool
@@ -198,13 +202,59 @@ func readLinear(ld *weightLoader, prefix string, in, out int, bias bool) (linear
 	return l, nil
 }
 
+func (ld *weightLoader) readCompactWeight(name string, out, in int) ([]float32, []int8, []float32, error) {
+	if ld.used[name] {
+		return nil, nil, nil, fmt.Errorf("unig2p: tensor %s read twice", name)
+	}
+	h, ok := ld.sf.entries[name]
+	if !ok {
+		return nil, nil, nil, fmt.Errorf("unig2p: load %s: missing tensor %s", name, name)
+	}
+	want := []int{out, in}
+	if !slices.Equal(h.Shape, want) {
+		return nil, nil, nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, h.Shape, want)
+	}
+	if h.DType != "I8" {
+		values, shape, err := ld.sf.readFloat(name)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("unig2p: load %s: %w", name, err)
+		}
+		if !slices.Equal(shape, want) {
+			return nil, nil, nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, shape, want)
+		}
+		ld.used[name] = true
+		return values, nil, nil, nil
+	}
+	scaleName := name + ".scale"
+	if ld.used[scaleName] {
+		return nil, nil, nil, fmt.Errorf("unig2p: tensor %s read twice", scaleName)
+	}
+	q, qshape, err := ld.sf.readInt8(name)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("unig2p: load %s: %w", name, err)
+	}
+	if !slices.Equal(qshape, want) {
+		return nil, nil, nil, fmt.Errorf("unig2p: tensor %s has shape %v, want %v", name, qshape, want)
+	}
+	scales, sshape, err := ld.sf.readFloat(scaleName)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("unig2p: load %s: %w", scaleName, err)
+	}
+	if !slices.Equal(sshape, []int{out}) {
+		return nil, nil, nil, fmt.Errorf("unig2p: tensor %s has shape %v, want [%d]", scaleName, sshape, out)
+	}
+	ld.used[name] = true
+	ld.used[scaleName] = true
+	return nil, q, scales, nil
+}
+
 func readLazyLinear(ld *weightLoader, prefix string, in, out int, bias bool) (*lazyLinear, error) {
 	l := &lazyLinear{in: in, out: out}
-	w, err := ld.readWeight(prefix+".weight", out, in)
+	w, q, scales, err := ld.readCompactWeight(prefix+".weight", out, in)
 	if err != nil {
 		return nil, err
 	}
-	l.w = w
+	l.w, l.q, l.scales = w, q, scales
 	if bias {
 		b, err := ld.read(prefix+".bias", out)
 		if err != nil {
@@ -282,6 +332,9 @@ func validateNarConfig(cfg ModelConfig) (NarConfig, error) {
 	if nar.SelfCondCTC {
 		if nar.SelfCondLayer < 0 || nar.SelfCondLayer >= nar.NLayers {
 			return nar, fmt.Errorf("unig2p: nar_config.self_cond_layer %d is outside [0, %d)", nar.SelfCondLayer, nar.NLayers)
+		}
+		if nar.SelfCondLayer2 < -1 || nar.SelfCondLayer2 >= nar.NLayers {
+			return nar, fmt.Errorf("unig2p: nar_config.self_cond_layer2 %d is outside [-1, %d)", nar.SelfCondLayer2, nar.NLayers)
 		}
 	}
 	return nar, nil
@@ -457,6 +510,20 @@ func Load(dir string, opts ...Option) (*Model, error) {
 		if m.condProj, err = readLinear(ld, "cond_proj", nar.DecVocab, nar.DModel, true); err != nil {
 			return nil, err
 		}
+		if nar.SelfCondLayer2 >= 0 {
+			if m.interNorm2, err = readNorm(ld, "inter_norm_2", nar.DModel); err != nil {
+				return nil, err
+			}
+			if m.interUpsample2, err = readLinear(ld, "inter_upsample_2", nar.DModel, nar.Upsample*nar.DRefiner, true); err != nil {
+				return nil, err
+			}
+			if m.interHead2, err = readLinear(ld, "inter_head_2", nar.DRefiner, nar.DecVocab, true); err != nil {
+				return nil, err
+			}
+			if m.condProj2, err = readLinear(ld, "cond_proj_2", nar.DecVocab, nar.DModel, true); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	names := sf.names()
@@ -497,6 +564,10 @@ func (m *Model) Close() error {
 	m.interUpsample = linear{}
 	m.interHead = linear{}
 	m.condProj = linear{}
+	m.interNorm2 = normWeights{}
+	m.interUpsample2 = linear{}
+	m.interHead2 = linear{}
+	m.condProj2 = linear{}
 	return nil
 }
 
@@ -571,37 +642,16 @@ func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 
 	for i := range m.layers {
 		m.layers[i].forward(sc, x, seq, m.nar, m.workers)
-		if m.nar.SelfCondCTC && i == m.nar.SelfCondLayer {
-			bodyLen := seq - 3
-			if bodyLen <= 0 {
-				return nil, fmt.Errorf("unig2p: encoder input has no body tokens after header (slots=%d)", seq)
-			}
-			sc.interX = layerNormInto(sc.interX, x[3*D:], bodyLen, D, m.interNorm)
-			sc.interU = m.interUpsample.forwardInto(sc.interU, sc.interX, bodyLen, m.workers)
-			siluInPlace(sc.interU)
-			up := m.nar.Upsample
-			midSeq := bodyLen * up
-			sc.interLogits = m.interHead.forwardInto(sc.interLogits, sc.interU, midSeq, m.workers)
-			sc.interProbs = ensureF32(sc.interProbs, bodyLen*m.decVocab)
-			clear(sc.interProbs)
-			invUp := float32(1) / float32(up)
-			for t := 0; t < bodyLen; t++ {
-				acc := sc.interProbs[t*m.decVocab : (t+1)*m.decVocab]
-				for u := 0; u < up; u++ {
-					off := (t*up + u) * m.decVocab
-					row := sc.interLogits[off : off+m.decVocab]
-					softmaxInPlace(row)
-					for j, p := range row {
-						acc[j] += p
-					}
-				}
-				for j := range acc {
-					acc[j] *= invUp
+		if m.nar.SelfCondCTC {
+			if i == m.nar.SelfCondLayer {
+				if err := m.applySelfCond(sc, x, seq, m.interNorm, m.interUpsample, m.interHead, m.condProj); err != nil {
+					return nil, err
 				}
 			}
-			sc.interCond = m.condProj.forwardInto(sc.interCond, sc.interProbs, bodyLen, m.workers)
-			for j, c := range sc.interCond {
-				x[3*D+j] += c
+			if m.nar.SelfCondLayer2 >= 0 && i == m.nar.SelfCondLayer2 {
+				if err := m.applySelfCond(sc, x, seq, m.interNorm2, m.interUpsample2, m.interHead2, m.condProj2); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -626,6 +676,42 @@ func (m *Model) forwardRaw(slots [][4]int) ([]int, error) {
 		ids[t] = argmaxFirst(sc.logits[t*m.decVocab : (t+1)*m.decVocab])
 	}
 	return ids, nil
+}
+
+func (m *Model) applySelfCond(sc *inferScratch, x []float32, seq int, norm normWeights, upsampleProj, interHead, condProj linear) error {
+	D := m.nar.DModel
+	bodyLen := seq - 3
+	if bodyLen <= 0 {
+		return fmt.Errorf("unig2p: encoder input has no body tokens after header (slots=%d)", seq)
+	}
+	sc.interX = layerNormInto(sc.interX, x[3*D:], bodyLen, D, norm)
+	sc.interU = upsampleProj.forwardInto(sc.interU, sc.interX, bodyLen, m.workers)
+	siluInPlace(sc.interU)
+	up := m.nar.Upsample
+	midSeq := bodyLen * up
+	sc.interLogits = interHead.forwardInto(sc.interLogits, sc.interU, midSeq, m.workers)
+	sc.interProbs = ensureF32(sc.interProbs, bodyLen*m.decVocab)
+	clear(sc.interProbs)
+	invUp := float32(1) / float32(up)
+	for t := 0; t < bodyLen; t++ {
+		acc := sc.interProbs[t*m.decVocab : (t+1)*m.decVocab]
+		for u := 0; u < up; u++ {
+			off := (t*up + u) * m.decVocab
+			row := sc.interLogits[off : off+m.decVocab]
+			softmaxInPlace(row)
+			for j, p := range row {
+				acc[j] += p
+			}
+		}
+		for j := range acc {
+			acc[j] *= invUp
+		}
+	}
+	sc.interCond = condProj.forwardInto(sc.interCond, sc.interProbs, bodyLen, m.workers)
+	for j, c := range sc.interCond {
+		x[3*D+j] += c
+	}
+	return nil
 }
 
 func (l *encoderLayer) forward(sc *inferScratch, x []float32, seq int, nar NarConfig, workers int) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -224,5 +225,97 @@ func TestGoldenParity(t *testing.T) {
 	}
 	if _, err := model.GenerateIDs("test", "ja", "kana", nil); err == nil {
 		t.Error("GenerateIDs succeeded after Close")
+	}
+}
+
+func TestLazyLinearInt8Forward(t *testing.T) {
+	const in, out, rows = 11, 5, 3
+	q := make([]int8, out*in)
+	scales := make([]float32, out)
+	bias := make([]float32, out)
+	for o := 0; o < out; o++ {
+		scales[o] = 0.25 * float32(o+1)
+		bias[o] = -0.5 * float32(o)
+		for i := 0; i < in; i++ {
+			q[o*in+i] = int8((o*7+i*5)%19 - 9)
+		}
+	}
+	x := make([]float32, rows*in)
+	for i := range x {
+		x[i] = float32((i*13)%17-8) * 0.125
+	}
+	l := &lazyLinear{in: in, out: out, q: q, scales: scales, b: bias}
+	got := l.forwardInto(nil, x, rows, 1)
+	for r := 0; r < rows; r++ {
+		for o := 0; o < out; o++ {
+			var sum float32
+			for i := 0; i < in; i++ {
+				sum += x[r*in+i] * float32(q[o*in+i])
+			}
+			want := bias[o] + sum*scales[o]
+			if diff := math.Abs(float64(got[r*out+o] - want)); diff > 1e-5 {
+				t.Fatalf("out[%d,%d] = %v, want %v (diff %v)", r, o, got[r*out+o], want, diff)
+			}
+		}
+	}
+	if l.w != nil || l.packed != nil {
+		t.Fatalf("int8 lazyLinear expanded FP32 weights: w=%d packed=%v", len(l.w), l.packed != nil)
+	}
+}
+
+func TestInt8ModelHeapMemory(t *testing.T) {
+	const modelDir = "out/model-v0.3.0-int8"
+	if _, err := os.Stat(modelDir + "/model.safetensors"); err != nil {
+		t.Skipf("int8 model not available: %v", err)
+	}
+	runtime.GC()
+	model, err := Load(modelDir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer model.Close()
+	compressedExperts := 0
+	for i := range model.layers {
+		moe := model.layers[i].moe
+		if moe == nil {
+			continue
+		}
+		for e := range moe.eFC1 {
+			if moe.eFC1[e].q == nil || moe.eFC1[e].w != nil || moe.eFC1[e].packed != nil {
+				t.Fatalf("layer %d expert %d eFC1 not compact int8", i, e)
+			}
+			if moe.eFC2[e].q == nil || moe.eFC2[e].w != nil || moe.eFC2[e].packed != nil {
+				t.Fatalf("layer %d expert %d eFC2 not compact int8", i, e)
+			}
+			compressedExperts++
+		}
+	}
+	if compressedExperts == 0 {
+		t.Fatal("model has no compact int8 MoE experts")
+	}
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	allocMiB := float64(ms.HeapAlloc) / (1 << 20)
+	t.Logf("int8 model heap Alloc after Load: %.1f MiB (%d compact experts)", allocMiB, compressedExperts)
+	if ms.HeapAlloc >= 160<<20 {
+		t.Errorf("int8 model heap Alloc = %.1f MiB, want < 160 MiB", allocMiB)
+	}
+	runtime.KeepAlive(model)
+}
+
+func TestNarConfigSelfCondLayer2Default(t *testing.T) {
+	var cfg NarConfig
+	if err := json.Unmarshal([]byte(`{}`), &cfg); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if cfg.SelfCondLayer != 3 || cfg.SelfCondLayer2 != -1 {
+		t.Fatalf("defaults = (%d, %d), want (3, -1)", cfg.SelfCondLayer, cfg.SelfCondLayer2)
+	}
+	if err := json.Unmarshal([]byte(`{"self_cond_layer2": 0}`), &cfg); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if cfg.SelfCondLayer != 3 || cfg.SelfCondLayer2 != 0 {
+		t.Fatalf("explicit = (%d, %d), want (3, 0)", cfg.SelfCondLayer, cfg.SelfCondLayer2)
 	}
 }

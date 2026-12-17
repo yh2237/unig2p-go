@@ -193,9 +193,60 @@ func TestCLIHelpListsV030Languages(t *testing.T) {
 		t.Fatalf("--help exited %d", code)
 	}
 	help := stderr.String()
-	for _, part := range []string{"--no-norm", "yue", "is", "fi", "ro", "sv", "sw"} {
+	for _, part := range []string{"--dict", "v0.4.0", "yue", "is", "fi", "ro", "sv", "sw"} {
 		if !strings.Contains(help, part) {
 			t.Errorf("help does not mention %q:\n%s", part, help)
 		}
+	}
+}
+
+func TestCLIDictAndOverride(t *testing.T) {
+	const modelDir = "../../out/model-v0.3.0"
+	if _, err := os.Stat(filepath.Join(modelDir, "model.safetensors")); err != nil {
+		t.Skipf("model not available: %v", err)
+	}
+	data, err := os.ReadFile("../../testdata/golden_v030.json")
+	if err != nil {
+		t.Skipf("golden fixture not available: %v", err)
+	}
+	var golden goldenFile
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatalf("parse golden_v030.json: %v", err)
+	}
+	var tc *goldenCase
+	for i := range golden.Cases {
+		if golden.Cases[i].Name == "ja_pron_override_names" {
+			tc = &golden.Cases[i]
+			break
+		}
+	}
+	if tc == nil || len(tc.Overrides) != 2 {
+		t.Fatal("golden case ja_pron_override_names with two overrides not found")
+	}
+	dictPath := filepath.Join(t.TempDir(), "dict.json")
+	dictData := []byte(`{"` + tc.Overrides[0].Surface + `": "` + tc.Overrides[0].Reading + `"}`)
+	if err := os.WriteFile(dictPath, dictData, 0o600); err != nil {
+		t.Fatalf("write dict: %v", err)
+	}
+	args := []string{"--model", modelDir, "--lang", tc.Lang, "--fmt", tc.Fmt, "--dict", dictPath}
+	args = append(args, "--override", tc.Overrides[1].Surface+"="+tc.Overrides[1].Reading, tc.Text)
+	var stdout, stderr bytes.Buffer
+	if code := run(args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("run exited %d: %s", code, stderr.String())
+	}
+	if got, want := strings.TrimSuffix(stdout.String(), "\n"), tc.FP32Text; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+}
+
+func TestCLIMissingDict(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	path := filepath.Join(t.TempDir(), "missing.tsv")
+	code := run([]string{"--model", "x", "--lang", "ja", "--fmt", "kana", "--dict", path, "a"}, strings.NewReader(""), &stdout, &stderr)
+	if code == 0 {
+		t.Fatal("run with missing dictionary exited 0")
+	}
+	if !strings.Contains(stderr.String(), "unig2p-go: ") || !strings.Contains(stderr.String(), "dictionary") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }

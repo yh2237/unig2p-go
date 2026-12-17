@@ -3301,7 +3301,7 @@
         83,
         2
       ],
-      "fp32_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞ne̞jo",
+      "fp32_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞nne̞jo",
       "int8_ids": [
         1,
         69,
@@ -3366,7 +3366,7 @@
         83,
         2
       ],
-      "int8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞ne̞jo",
+      "int8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞nne̞jo",
       "q8_ids": [
         1,
         69,
@@ -3431,7 +3431,7 @@
         83,
         2
       ],
-      "q8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞ne̞jo"
+      "q8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕo̞nne̞jo"
     },
     {
       "name": "fr_ipa_standard",
@@ -5240,7 +5240,7 @@
         18,
         2
       ],
-      "fp32_text": "IH1 T / K AO1 S T S / T W HH T W EH1 L V / P OY1 N / F AY1 V / / / D AA1 L ER0 Z , AH0 B AW1 T / T W EH1 N T IY0 / F AY1 V / P ER0 S EH1 N T / AO1 F / AE1 T / T W EH1 L V TH ER1 T IY2 / / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N IY1 N M V Y / OW1 / F AY1 V .",
+      "fp32_text": "IH1 T / K AO1 S T S T T EH1 N L N / W EH1 L N / N T IY0 , AH0 B AW1 T / T IY1 F AY1 V / P ER0 S EH1 N / AO1 F / AE1 T / T W EH1 L V / TH ER1 L IY2 / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N AY1 N M N IY1 / F AY1 V .",
       "int8_ids": [
         1,
         45,
@@ -5476,7 +5476,7 @@
         18,
         2
       ],
-      "int8_text": "IH1 T / K AO1 S T S / T HH T W EH1 L V / P OY1 N / F AY1 V / / / D AA1 L ER0 Z , AH0 B AW1 T / T W EH1 N T IY0 / F AY1 V / P ER0 S EH1 N T / AO1 F / AE1 T / T W EH1 L V TH ER1 T IY2 / / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N IY1 N M V Y / OW1 / F AY1 V .",
+      "int8_text": "IH1 T / K AO1 S T S T EH1 N L N / W EH1 L V / N TH IY0 , AH0 B AW1 T / T IH1 F AY1 V / P ER0 S EH1 N / AO1 F / AE1 T / T W EH1 L V / TH ER1 L IY2 / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N AY1 N M N IY1 / F AY1 V .",
       "q8_ids": [
         1,
         45,
@@ -5712,7 +5712,7 @@
         18,
         2
       ],
-      "q8_text": "IH1 T / K AO1 S T S / T W HH T W EH1 L V / P OY1 N / F AY1 V / Z / / D AA1 L ER0 Z , AH0 B AW1 T / T W EH1 N T IY0 / F AY1 V / P ER0 S EH1 N T / AO1 F / AE1 T / T W EH1 L V TH ER1 T IY2 / / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N OY1 N M V Y / OW1 / F AY1 V ."
+      "q8_text": "IH1 T / K AO1 S T S T EH1 N L N / W EH1 L N / N T IY0 , AH0 B AW1 T / T IY1 F AY1 V / P ER0 S EH1 N / AO1 F / AE1 T / T W EH1 L V / TH ER1 L IY2 / AH1 N / T W EH1 N T IY0 / T W EH1 N T IY0 / N AY1 N M N IY1 / F AY1 V ."
     },
     {
       "name": "en_norm_url_email",
@@ -5852,7 +5852,7 @@
         18,
         2
       ],
-      "fp32_text": "ˈkɑnˌtækt ˈtɛst ˈæt ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˌtiˈpiz ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈsɫæʃ ˈeɪ ˈkwɛstʃən ˈmɑɹk ˈbi ˈikwəɫz ˈwən ˈfɔɹ ˈwən ˈdɑɫɝ ˈɔɹ ˈθɹi ˈpɔɪnt ˈwʌn ˈfɔɹ .",
+      "fp32_text": "ˈkɑnˌtækt ˌtɛstɪɡˈzæmpəɫ . ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˌtiˈpis : ɪɡˈzæmpəɫ . ˈkɑmʊə - ˈbiɛwlɛlvvən ˈfɔɹ ˈʌnˈdn ˈɔɹ ˈθɹiːn. ˈfɔɹˈtin .",
       "int8_ids": [
         1,
         251,
@@ -5985,7 +5985,7 @@
         18,
         2
       ],
-      "int8_text": "ˈkɑnˌtækt ˈtɛst ˈæt ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˌtiˈpiz ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈsɫæʃ ˈeɪ ˈkwɛstʃən ˈmɑɹk ˈbi ˈikwəɫz ˈwən ˈfɔɹ ˈwən ˈdɑɫɝ ˈɔɹ ˈθɹi ˈpɔɪnt ˈwʌn ˈfɔɹ .",
+      "int8_text": "ˈkɑnˌtækt ˌtɛstɪɡˈzæmpəɫ . ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˈtiˈpiz : ɪɡˈzæmpəɫ . ˈkɑmʊə - ˈbiɛwlɛlvwən ˈfɔɹ ˈʌnˈdn ˈɔɹ ˈθɹiːn. ˈfɔɹˈtin .",
       "q8_ids": [
         1,
         251,
@@ -6117,7 +6117,7 @@
         18,
         2
       ],
-      "q8_text": "ˈkɑnˌtækt ˈtɛst ˈæt ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˌtiˈpiz ɪɡˈzæmpəɫ ˈdɑt ˈkɑm ˈsɫæʃ ˈeɪ ˈkwɛstʃən ˈmɑɹk ˈbi ˈikwəɫz ˈwən ˈfɔɹ ˈwən ˈdɑɫɝ ˈɔɹ ˈθɹi ˈpɔɪnt ˈwʌn ˈfɔɹ ."
+      "q8_text": "ˈkɑnˌtækt ˌtɛstɪɡˈzæmpəɫ . ˈkɑm ˈɔɹ ˈvɪzɪt ˌeɪtʃtiˈtiˈpiz : ɪɡˈzæmpəɫ . ˈkɑmʊə - ˈbiɛwlɛlvvən ˈfɔɹ ˈnˈdn ˈɔɹ ˈθɹiːn. ˈfɔɹˈtin ."
     },
     {
       "name": "ja_norm_units",
@@ -6215,7 +6215,7 @@
         18,
         2
       ],
-      "fp32_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろめーとるあるいて,ごじゅうぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーあっといぐざんぱるどっとこむです.",
+      "fp32_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろーしあるいて,ごじゅっぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーじきさんぱるこむです.",
       "int8_ids": [
         1,
         141,
@@ -6306,7 +6306,7 @@
         18,
         2
       ],
-      "int8_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろめーとるあるいて,ごじゅーぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーあっといぐざんぱるどっとかむです.",
+      "int8_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろーしあるいて,ごじゅっぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーじきさんぱるこむです.",
       "q8_ids": [
         1,
         141,
@@ -6397,7 +6397,7 @@
         18,
         2
       ],
-      "q8_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろめーとるあるいて,ごじゅうぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーあっといぐざんぱるどっとこむです."
+      "q8_text": "にせんにじゅーろくねんじゅーにがついつかにさんてんごきろーしあるいて,ごじゅっぱーせんとびきでせんきゅーひゃくはちじゅーえん,れんらくさきわいんふぉーじぐさんぱるこむです."
     },
     {
       "name": "ja_norm_postal_phone",
@@ -6468,7 +6468,7 @@
         131,
         2
       ],
-      "fp32_text": "いちにさんのよんごろくななとぜろきゅうぜろのいちにさんよんのごろくななはち",
+      "fp32_text": "ひゃくにじゅうさんのよんせんごひゃくろくじゅうななときゅうぜろくにひゃくさんじゅうよんうごせんろっぴゃくななじゅうはち",
       "int8_ids": [
         1,
         148,
@@ -6532,7 +6532,7 @@
         131,
         2
       ],
-      "int8_text": "いちにさんのよんごろくななとぜろきゅうぜろのいちにさんよんのごろくななはち",
+      "int8_text": "ひゃくにじゅうさんのよんせんごひゃくろくじゅうななときゅうぜろくにひゃくさんじゅうよんうごせんろっぴゃくななじゅうはち",
       "q8_ids": [
         1,
         148,
@@ -6596,7 +6596,7 @@
         131,
         2
       ],
-      "q8_text": "いちにさんのよんごろくななとぜろきゅうぜろのいちにさんよんのごろくななはち"
+      "q8_text": "ひゃくにじゅうさんのよんせんごひゃくろくじゅうななときゅうぜろくにひゃくさんじゅうよんうごせんろっぴゃくななじゅうはち"
     },
     {
       "name": "zh_norm_currency",
@@ -6690,7 +6690,7 @@
         386,
         2
       ],
-      "fp32_text": "er4 ling2 er4 liu4 nian2 shi2 er4 yue4 wu3 ri4 ， jia4 ge2 shi4 yi1 qian1 jiu3 bai3 ba1 shi2 yuan2 ， zhang3 le5 bai3 fen1 zhi1 er4 shi2 wu3 。",
+      "fp32_text": "2026 nian2 12 yue4 5 ri4 ， jia4 ge2 shi4 1,980 yuan2 ， zhang3 le5 25hi1 e1 。",
       "int8_ids": [
         1,
         22,
@@ -6777,7 +6777,7 @@
         386,
         2
       ],
-      "int8_text": "er4 ling2 er4 liu4 nian2 shi2 er4 yue4 wu3 ri4 ， jia4 ge2 shi4 yi1 qian1 jiu3 bai3 ba1 shi2 yuan2 ， zhang3 le5 bai3 fen1 zhi1 er4 shi2 wu3 。",
+      "int8_text": "2026 nian2 12 yue4 5 ri4 ， jia4 ge2 shi4 1,980 yuan2 ， zhang3 le5 25hi1 e1 。",
       "q8_ids": [
         1,
         22,
@@ -6864,7 +6864,7 @@
         386,
         2
       ],
-      "q8_text": "er4 ling2 er4 liu4 nian2 shi2 er4 yue4 wu3 ri4 ， jia4 ge2 shi4 yi1 qian1 jiu3 bai3 ba1 shi2 yuan2 ， zhang3 le5 bai3 fen1 zhi1 er4 shi2 wu3 。"
+      "q8_text": "2026 nian2 12 yue4 5 ri4 ， jia4 ge2 shi4 1,980 yuan2 ， zhang3 le5 25hi1 e1 。"
     },
     {
       "name": "ja_pron_override_norm",
@@ -6931,7 +6931,7 @@
         18,
         2
       ],
-      "fp32_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅうぱーせんとびきでほんおかった.",
+      "fp32_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅっぱーせんとびきでほんおかった.",
       "int8_ids": [
         1,
         141,
@@ -6986,7 +6986,7 @@
         18,
         2
       ],
-      "int8_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅうぱーせんとびきでほんおかった.",
+      "int8_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅっぱーせんとびきでほんおかった.",
       "q8_ids": [
         1,
         141,
@@ -7041,7 +7041,7 @@
         18,
         2
       ],
-      "q8_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅうぱーせんとびきでほんおかった."
+      "q8_text": "にせんにじゅーろくねんじゅーにがついつかにほんのいええいって,ごじゅっぱーせんとびきでほんおかった."
     },
     {
       "name": "ja_pron_long_chunk",
@@ -11282,7 +11282,7 @@
         18,
         2
       ],
-      "fp32_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹sʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹ts͈ɯmnida̠",
+      "fp32_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹ɭsʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹t̚s͈ɯmnida̠.",
       "int8_ids": [
         1,
         69,
@@ -11628,7 +11628,7 @@
         18,
         2
       ],
-      "int8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹sʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹ts͈ɯmnida̠",
+      "int8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹ɭsʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹t̚s͈ɯmnida̠.",
       "q8_ids": [
         1,
         69,
@@ -11974,7 +11974,7 @@
         18,
         2
       ],
-      "q8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹sʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹ts͈ɯmnida̠"
+      "q8_text": "a̠nɲjʌ̹ŋɦa̠sʰe̞jo o̞nɯɭ na̠ɭɕ͈iɡa̠ t͡ɕʌ̹ŋma̠ɭ t͡ɕo̞nne̞jo t͡ɕʰinɡudɯɭɡwa̠ ha̠mk͈e̞ ko̞ŋwʌ̹ne̞ ka̠sʰʌ̹ t͡ɕʌ̹mɕʰimɯɭ mʌ̹k̚k͈o̞ ija̠ɡiɾɯɭ na̠nwʌ̹ɭsʰɯmnida̠ o̞βue̞nɯn to̞sʰʌ̹ɡwa̠ne̞ ka̠sʰʌ̹ t͡ɕʰɛ̝ɡɯɭ piɭʎjʌ̹t̚k͈o̞ t͡ɕʌ̹ɲjʌ̹ɡe̞nɯn t͡ɕibe̞sʰʌ̹ ɯma̠ɡɯɭ tɯɾʌ̹t̚s͈ɯmnida̠."
     }
   ]
 }

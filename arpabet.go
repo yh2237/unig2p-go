@@ -148,5 +148,15 @@ func repairARPAbet(text string) string {
 		}
 		out = append(out, seg...)
 	}
-	return strings.Join(out, " ")
+	cleaned := make([]string, 0, len(out))
+	for _, tok := range out {
+		if tok == "/" && (len(cleaned) == 0 || cleaned[len(cleaned)-1] == "/") {
+			continue
+		}
+		cleaned = append(cleaned, tok)
+	}
+	for len(cleaned) > 0 && cleaned[len(cleaned)-1] == "/" {
+		cleaned = cleaned[:len(cleaned)-1]
+	}
+	return strings.Join(cleaned, " ")
 }

@@ -19,29 +19,30 @@ type OverrideRule struct {
 
 // NarConfig mirrors unig2p_train.nar_model.NarConfig.
 type NarConfig struct {
-	EncVocab      int     `json:"enc_vocab"`
-	DecVocab      int     `json:"dec_vocab"`
-	MaxLen        int     `json:"max_len"`
-	DModel        int     `json:"d_model"`
-	NHeads        int     `json:"n_heads"`
-	NLayers       int     `json:"n_layers"`
-	NExperts      int     `json:"n_experts"`
-	DExpert       int     `json:"d_expert"`
-	DShared       int     `json:"d_shared"`
-	Upsample      int     `json:"upsample"`
-	DRefiner      int     `json:"d_refiner"`
-	NRefiner      int     `json:"n_refiner"`
-	Dropout       float64 `json:"dropout"`
-	MoeEvery      int     `json:"moe_every"`
-	SelfCondCTC   bool    `json:"self_cond_ctc"`
-	SelfCondLayer int     `json:"self_cond_layer"`
+	EncVocab       int     `json:"enc_vocab"`
+	DecVocab       int     `json:"dec_vocab"`
+	MaxLen         int     `json:"max_len"`
+	DModel         int     `json:"d_model"`
+	NHeads         int     `json:"n_heads"`
+	NLayers        int     `json:"n_layers"`
+	NExperts       int     `json:"n_experts"`
+	DExpert        int     `json:"d_expert"`
+	DShared        int     `json:"d_shared"`
+	Upsample       int     `json:"upsample"`
+	DRefiner       int     `json:"d_refiner"`
+	NRefiner       int     `json:"n_refiner"`
+	Dropout        float64 `json:"dropout"`
+	MoeEvery       int     `json:"moe_every"`
+	SelfCondCTC    bool    `json:"self_cond_ctc"`
+	SelfCondLayer  int     `json:"self_cond_layer"`
+	SelfCondLayer2 int     `json:"self_cond_layer2"`
 }
 
-// UnmarshalJSON applies the Python NarConfig defaults (self_cond_layer=3)
-// before decoding, while preserving explicit zero values.
+// UnmarshalJSON applies the Python NarConfig defaults (self_cond_layer=3,
+// self_cond_layer2=-1) before decoding, while preserving explicit zero values.
 func (n *NarConfig) UnmarshalJSON(data []byte) error {
 	type plain NarConfig
-	v := plain{SelfCondLayer: 3}
+	v := plain{SelfCondLayer: 3, SelfCondLayer2: -1}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}

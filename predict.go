@@ -1,7 +1,12 @@
 package unig2p
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -417,6 +422,210 @@ func textSegments(text, lang, fmtName string) []textSegment {
 	return out
 }
 
+var keycapEmojiRe = regexp.MustCompile(`[0-9#*]\x{fe0f}?\x{20e3}`)
+
+func sanitizeInput(text, lang string) string {
+	cjk := lang == "ja" || lang == "zh" || lang == "yue" || lang == "ko"
+	cleaned := keycapEmojiRe.ReplaceAllString(text, "")
+	removedEmoji := cleaned != text
+	var b strings.Builder
+	for _, r := range cleaned {
+		if r == 0x200D || r == 0x20E3 || r == 0xFE0E || r == 0xFE0F ||
+			(r >= 0x231A && r <= 0x23FF) || (r >= 0x2B00 && r <= 0x2BFF) ||
+			(r >= 0x1F000 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
+			removedEmoji = true
+			continue
+		}
+		if cjk {
+			if (r >= '０' && r <= '９') || (r >= 'Ａ' && r <= 'Ｚ') || (r >= 'ａ' && r <= 'ｚ') {
+				r -= 0xFEE0
+			}
+		} else if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		} else if r == 0x3000 {
+			r = ' '
+		}
+		b.WriteRune(r)
+	}
+	out := b.String()
+	if removedEmoji {
+		out = strings.TrimSpace(kanaMultiSpaceRe.ReplaceAllString(out, " "))
+	}
+	return out
+}
+
+var (
+	kanaApostropheRe   = regexp.MustCompile(`'{2,}`)
+	kanaSlashSpacingRe = regexp.MustCompile(`[ \t]*/[ \t]*`)
+	kanaMultiSpaceRe   = regexp.MustCompile(`[ \t]{2,}`)
+)
+
+func cleanKanaAccent(text string) string {
+	if text == "" {
+		return text
+	}
+	text = kanaApostropheRe.ReplaceAllString(text, "'")
+	text = kanaSlashSpacingRe.ReplaceAllString(text, " / ")
+	text = kanaMultiSpaceRe.ReplaceAllString(text, " ")
+	return strings.TrimSpace(text)
+}
+
+func postprocessPrediction(text, fmtName string, repair bool) string {
+	if repair {
+		lines := strings.Split(text, "\n")
+		for i, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				lines[i] = repairARPAbet(line)
+			} else {
+				lines[i] = ""
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	if fmtName == "kana_accent" {
+		lines := strings.Split(text, "\n")
+		for i, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				lines[i] = cleanKanaAccent(line)
+			} else {
+				lines[i] = ""
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	return text
+}
+
+func sortedMapKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (m *Model) validateLangFmt(lang, fmtName string) error {
+	if _, ok := m.cfg.Spec.Encoder.Langs[lang]; !ok {
+		return fmt.Errorf("unsupported language %q. Supported: [%s]", lang, strings.Join(sortedMapKeys(m.cfg.Spec.Encoder.Langs), ", "))
+	}
+	if _, ok := m.cfg.Spec.Encoder.Formats[fmtName]; !ok {
+		return fmt.Errorf("unsupported format %q. Supported: [%s]", fmtName, strings.Join(sortedMapKeys(m.cfg.Spec.Encoder.Formats), ", "))
+	}
+	return nil
+}
+
+func splitNewlinePieces(text string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] == '\r' || text[i] == '\n' {
+			parts = append(parts, text[start:i])
+			j := i + 1
+			if text[i] == '\r' && i+1 < len(text) && text[i+1] == '\n' {
+				j = i + 2
+			}
+			parts = append(parts, text[i:j])
+			i = j
+			start = j
+		} else {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			if size < 1 {
+				size = 1
+			}
+			i += size
+		}
+	}
+	parts = append(parts, text[start:])
+	return parts
+}
+
+type predictionSegment struct {
+	sep        string
+	chunks     []string
+	separators []string
+	overrides  []OverrideRule
+}
+
+func (m *Model) planSingleLine(line, lang, fmtName string, overrides []OverrideRule, normalize bool) ([]predictionSegment, error) {
+	if line == "" || strings.TrimSpace(line) == "" {
+		return nil, nil
+	}
+	line = sanitizeInput(line, lang)
+	if strings.TrimSpace(line) == "" {
+		return nil, nil
+	}
+	budget := m.cfg.Spec.Encoder.MaxLen - 4
+	normalized := m.cfg.normalize(line)
+	if len(overrides) == 0 {
+		var chunks, separators []string
+		var err error
+		if utf8.RuneCountInString(normalized) <= budget {
+			chunks, separators = []string{line}, []string{""}
+		} else {
+			chunks, separators, err = m.cfg.planChunksFromUnits(normalized, m.cfg.buildChunkUnits(normalized, nil))
+			if err != nil {
+				return nil, err
+			}
+		}
+		return []predictionSegment{{chunks: chunks, separators: separators}}, nil
+	}
+	units := m.cfg.buildChunkUnits(normalized, overrides)
+	totalCost := 0
+	for _, u := range units {
+		totalCost += u.cost
+	}
+	var chunks, separators []string
+	var err error
+	if totalCost <= budget {
+		chunks, separators = []string{line}, []string{""}
+	} else {
+		chunks, separators, err = m.cfg.planChunksFromUnits(normalized, units)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return []predictionSegment{{chunks: chunks, separators: separators, overrides: overrides}}, nil
+}
+
+func (m *Model) planPrediction(text, lang, fmtName string, overrides []OverrideRule, normalize bool) ([]predictionSegment, bool, error) {
+	if err := m.validateLangFmt(lang, fmtName); err != nil {
+		return nil, false, err
+	}
+	if text == "" || strings.TrimSpace(text) == "" {
+		return nil, false, nil
+	}
+	repair := len(overrides) == 0 && fmtName == "arpabet"
+	if !strings.ContainsAny(text, "\r\n") {
+		segments, err := m.planSingleLine(text, lang, fmtName, overrides, normalize)
+		return segments, repair, err
+	}
+	pieces := splitNewlinePieces(text)
+	var all []predictionSegment
+	pendingNL := ""
+	for idx, piece := range pieces {
+		if idx%2 == 1 {
+			if len(all) > 0 {
+				pendingNL += "\n"
+			}
+			continue
+		}
+		lineSegs, err := m.planSingleLine(piece, lang, fmtName, overrides, normalize)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(lineSegs) == 0 {
+			continue
+		}
+		if pendingNL != "" {
+			lineSegs[0].sep = pendingNL + lineSegs[0].sep
+			pendingNL = ""
+		}
+		all = append(all, lineSegs...)
+	}
+	return all, repair, nil
+}
+
 // Predict runs the model and decodes the predicted tokens into text. Lightweight
 // text normalization, long-text chunking, and ARPAbet repair are enabled.
 func (m *Model) Predict(text, lang, fmtName string, overrides []OverrideRule) (string, error) {
@@ -425,75 +634,23 @@ func (m *Model) Predict(text, lang, fmtName string, overrides []OverrideRule) (s
 
 // PredictWithOptions is Predict with explicit runtime options.
 func (m *Model) PredictWithOptions(text, lang, fmtName string, overrides []OverrideRule, opts PredictOptions) (string, error) {
-	if text == "" {
-		return "", nil
-	}
-	if opts.Normalize {
-		text = normalizeForG2P(text, lang, fmtName, overrides)
-	}
-	budget := m.cfg.Spec.Encoder.MaxLen - 4
-	if len(overrides) == 0 && lang == "ko" && fmtName == "ipa" {
-		var result strings.Builder
-		for _, seg := range textSegments(text, lang, fmtName) {
-			var decoded string
-			var err error
-			if utf8.RuneCountInString(m.cfg.normalize(seg.text)) <= budget {
-				var ids []int
-				ids, err = m.GenerateIDs(seg.text, lang, fmtName, nil)
-				if err == nil {
-					decoded = m.cfg.DecodeIDs(ids)
-				}
-			} else {
-				normalized := m.cfg.normalize(seg.text)
-				var chunks, separators []string
-				chunks, separators, err = m.cfg.planChunksFromUnits(normalized, m.cfg.buildChunkUnits(normalized, nil))
-				if err == nil {
-					decoded, err = m.predictChunks(chunks, separators, lang, fmtName, nil)
-				}
-			}
-			if err != nil {
-				return "", err
-			}
-			result.WriteString(seg.sep)
-			result.WriteString(decoded)
-		}
-		return result.String(), nil
-	}
-	normalized := m.cfg.normalize(text)
-	if len(overrides) == 0 {
-		var res string
-		var err error
-		if utf8.RuneCountInString(normalized) <= budget {
-			res, err = m.decodeSingle(text, lang, fmtName, nil)
-		} else {
-			units := m.cfg.buildChunkUnits(normalized, nil)
-			var chunks, separators []string
-			chunks, separators, err = m.cfg.planChunksFromUnits(normalized, units)
-			if err == nil {
-				res, err = m.predictChunks(chunks, separators, lang, fmtName, nil)
-			}
-		}
-		if err != nil {
-			return "", err
-		}
-		if fmtName == "arpabet" {
-			return repairARPAbet(res), nil
-		}
-		return res, nil
-	}
-	units := m.cfg.buildChunkUnits(normalized, overrides)
-	totalCost := 0
-	for _, u := range units {
-		totalCost += u.cost
-	}
-	if totalCost <= budget {
-		return m.decodeSingle(text, lang, fmtName, overrides)
-	}
-	chunks, separators, err := m.cfg.planChunksFromUnits(normalized, units)
+	segments, repair, err := m.planPrediction(text, lang, fmtName, overrides, opts.Normalize)
 	if err != nil {
 		return "", err
 	}
-	return m.predictChunks(chunks, separators, lang, fmtName, overrides)
+	if len(segments) == 0 {
+		return "", nil
+	}
+	var result strings.Builder
+	for _, seg := range segments {
+		out, err := m.predictChunks(seg.chunks, seg.separators, lang, fmtName, seg.overrides)
+		if err != nil {
+			return "", err
+		}
+		result.WriteString(seg.sep)
+		result.WriteString(out)
+	}
+	return postprocessPrediction(result.String(), fmtName, repair), nil
 }
 
 func (m *Model) decodeSingle(text, lang, fmtName string, overrides []OverrideRule) (string, error) {
@@ -511,6 +668,9 @@ func (m *Model) PredictBatch(texts []string, lang, fmtName string, overrides []O
 
 // PredictBatchWithOptions predicts texts one by one with explicit options.
 func (m *Model) PredictBatchWithOptions(texts []string, lang, fmtName string, overrides []OverrideRule, opts PredictOptions) ([]string, error) {
+	if err := m.validateLangFmt(lang, fmtName); err != nil {
+		return nil, err
+	}
 	out := make([]string, len(texts))
 	for i, text := range texts {
 		if text == "" {
@@ -524,4 +684,214 @@ func (m *Model) PredictBatchWithOptions(texts []string, lang, fmtName string, ov
 		out[i] = res
 	}
 	return out, nil
+}
+
+func parseJSONOverrides(data []byte) ([]OverrideRule, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("JSON override dictionary must be an object or a list of objects")
+	}
+	switch trimmed[0] {
+	case '{':
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		rules := make([]OverrideRule, 0)
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			surface, ok := tok.(string)
+			if !ok {
+				return nil, fmt.Errorf("JSON override dictionary keys must be strings")
+			}
+			var reading string
+			if err := dec.Decode(&reading); err != nil {
+				return nil, err
+			}
+			if surface == "" || reading == "" {
+				return nil, fmt.Errorf("Override surfaces and readings must be non-empty strings")
+			}
+			rules = append(rules, OverrideRule{Surface: surface, Reading: reading})
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return rules, nil
+	case '[':
+		var items []struct {
+			Surface *string `json:"surface"`
+			Reading *string `json:"reading"`
+		}
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, err
+		}
+		rules := make([]OverrideRule, 0, len(items))
+		for _, item := range items {
+			if item.Surface == nil || item.Reading == nil {
+				return nil, fmt.Errorf("JSON override list entries need 'surface' and 'reading' keys")
+			}
+			if *item.Surface == "" || *item.Reading == "" {
+				return nil, fmt.Errorf("Override surfaces and readings must be non-empty strings")
+			}
+			rules = append(rules, OverrideRule{Surface: *item.Surface, Reading: *item.Reading})
+		}
+		return rules, nil
+	default:
+		return nil, fmt.Errorf("JSON override dictionary must be an object or a list of objects")
+	}
+}
+
+// LoadOverrides loads override rules from a JSON, TSV, or KEY=VALUE text file.
+func LoadOverrides(path string) ([]OverrideRule, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		return parseJSONOverrides(data)
+	}
+	var rules []OverrideRule
+	for lineno, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var surface, reading string
+		if s, r, ok := strings.Cut(line, "\t"); ok {
+			surface, reading = s, r
+		} else if s, r, ok := strings.Cut(line, "="); ok {
+			surface, reading = s, r
+		} else {
+			return nil, fmt.Errorf("Invalid override line %d: expected SURFACE<TAB>READING or SURFACE=READING", lineno+1)
+		}
+		surface, reading = strings.TrimSpace(surface), strings.TrimSpace(reading)
+		if surface == "" || reading == "" {
+			return nil, fmt.Errorf("Invalid override line %d: empty surface or reading", lineno+1)
+		}
+		rules = append(rules, OverrideRule{Surface: surface, Reading: reading})
+	}
+	return rules, nil
+}
+
+func isStreamSpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
+func isStreamClosing(r rune) bool {
+	switch r {
+	case '"', '\'', '”', '’', '」', '』', '）', ')', ']', '】', '》', '〉', '〕':
+		return true
+	}
+	return false
+}
+
+func isStreamSentenceEnd(r rune) bool {
+	switch r {
+	case '。', '！', '？', '!', '?':
+		return true
+	}
+	return false
+}
+
+var streamAbbrevRe = regexp.MustCompile(`(?i)\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.$`)
+
+func splitStreamSegments(text string) []string {
+	runes := []rune(text)
+	n := len(runes)
+	var segments []string
+	start, i := 0, 0
+	for i < n {
+		ch := runes[i]
+		isPeriod := ch == '.' && (i+1 == n || isStreamSpace(runes[i+1]) ||
+			isStreamClosing(runes[i+1]) || runes[i+1] == '.' || runes[i+1] == '!' || runes[i+1] == '?') &&
+			!streamAbbrevRe.MatchString(string(runes[start:i+1]))
+		if isStreamSentenceEnd(ch) || isPeriod {
+			i++
+			for i < n && (isStreamSentenceEnd(runes[i]) || runes[i] == '.') {
+				i++
+			}
+			for i < n && isStreamClosing(runes[i]) {
+				i++
+			}
+			for i < n && isStreamSpace(runes[i]) && runes[i] != '\r' && runes[i] != '\n' {
+				i++
+			}
+			segments = append(segments, string(runes[start:i]))
+			start = i
+		} else if ch == '\r' || ch == '\n' {
+			for i < n && (runes[i] == '\r' || runes[i] == '\n') {
+				i++
+			}
+			segments = append(segments, string(runes[start:i]))
+			start = i
+		} else {
+			i++
+		}
+	}
+	if start < n {
+		segments = append(segments, string(runes[start:]))
+	}
+	return segments
+}
+
+func streamGluePrefix(emitted bool, pendingNL int, fmtName string) string {
+	if !emitted {
+		return ""
+	}
+	if pendingNL > 0 {
+		return strings.Repeat("\n", pendingNL)
+	}
+	if fmtName == "kana_accent" {
+		return " / "
+	}
+	switch fmtName {
+	case "arpabet", "ipa", "pinyin", "pinyin_pron", "romaji":
+		return " "
+	}
+	return ""
+}
+
+// PredictStream predicts long text sentence by sentence and calls emit for each segment.
+func (m *Model) PredictStream(text, lang, fmtName string, overrides []OverrideRule, emit func(string) error) error {
+	return m.PredictStreamWithOptions(text, lang, fmtName, overrides, PredictOptions{Normalize: true}, emit)
+}
+
+// PredictStreamWithOptions is PredictStream with explicit runtime options.
+func (m *Model) PredictStreamWithOptions(text, lang, fmtName string, overrides []OverrideRule, opts PredictOptions, emit func(string) error) error {
+	if err := m.validateLangFmt(lang, fmtName); err != nil {
+		return err
+	}
+	if text == "" || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	emitted := false
+	pendingNL := 0
+	for _, rawSeg := range splitStreamSegments(text) {
+		normNL := strings.ReplaceAll(strings.ReplaceAll(rawSeg, "\r\n", "\n"), "\r", "\n")
+		nlCount := strings.Count(normNL, "\n")
+		body := strings.TrimSpace(rawSeg)
+		if body == "" {
+			if nlCount > 0 && emitted {
+				pendingNL += nlCount
+			}
+			continue
+		}
+		out, err := m.PredictWithOptions(body, lang, fmtName, overrides, opts)
+		if err != nil {
+			return err
+		}
+		if out == "" {
+			continue
+		}
+		prefix := streamGluePrefix(emitted, pendingNL, fmtName)
+		if err := emit(prefix + out); err != nil {
+			return err
+		}
+		emitted = true
+		pendingNL = nlCount
+	}
+	return nil
 }

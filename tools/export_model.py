@@ -482,7 +482,7 @@ def main() -> int:
     sys.path.insert(0, str(args.train_dir))
     import torch
     from safetensors.torch import save_file
-    from unig2p_train.nar_model import UniG2PNarModel, ctc_greedy_decode
+    from unig2p_train.nar_model import NarConfig, UniG2PNarModel, ctc_greedy_decode
 
     onnx_spec, onnx_meta = load_onnx_metadata(args.onnx)
     if args.spec.is_file():
@@ -494,16 +494,20 @@ def main() -> int:
     for key in ("cfg", "ema"):
         if key not in ckpt:
             raise SystemExit(f"error: checkpoint is missing {key!r}: {args.checkpoint}")
-    cfg = ckpt["cfg"]
-    cfg_dict = asdict(cfg)
+    raw_cfg = ckpt["cfg"]
+    defaults = asdict(NarConfig())
+    cfg_dict = {**defaults, **vars(raw_cfg)}
+    cfg_dict = {k: cfg_dict[k] for k in defaults}
     meta_cfg = onnx_meta.get("nar_config")
-    if cfg_dict != meta_cfg:
-        diffs = {
-            k: {"checkpoint": cfg_dict.get(k), "onnx": (meta_cfg or {}).get(k)}
-            for k in sorted(set(cfg_dict) | set(meta_cfg or {}))
-            if cfg_dict.get(k) != (meta_cfg or {}).get(k)
-        }
+    meta_cfg_dict = meta_cfg if isinstance(meta_cfg, dict) else {}
+    diffs = {}
+    for k in sorted(set(cfg_dict) | set(meta_cfg_dict)):
+        onnx_val = meta_cfg_dict[k] if k in meta_cfg_dict else defaults.get(k)
+        if cfg_dict.get(k) != onnx_val:
+            diffs[k] = {"checkpoint": cfg_dict.get(k), "onnx": onnx_val}
+    if diffs:
         raise SystemExit(f"error: checkpoint EMA config does not match ONNX meta.nar_config: {diffs}")
+    cfg = NarConfig(**cfg_dict)
     if onnx_meta.get("arch") != "nar_ctc":
         raise SystemExit(f"error: expected ONNX meta.arch == 'nar_ctc', got {onnx_meta.get('arch')!r}")
 
